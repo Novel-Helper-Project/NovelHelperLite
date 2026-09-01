@@ -16,14 +16,21 @@ let root: FsEntry | null = null;
 let roleCache: { key: string; roles: Role[]; loadedAt: number } | null = null;
 const decorationIds = new WeakMap<object, string[]>();
 let styleElement: HTMLStyleElement | null = null;
+export const ROLE_HIGHLIGHTS_CHANGED_EVENT = 'role-highlights-changed';
+
+function notifyRoleHighlightsChanged(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ROLE_HIGHLIGHTS_CHANGED_EVENT));
+}
 
 export function setRoleHighlightRoot(entry: FsEntry | null): void {
   root = entry;
   roleCache = null;
+  notifyRoleHighlightsChanged();
 }
 
 export function invalidateRoleHighlights(): void {
   roleCache = null;
+  notifyRoleHighlightsChanged();
 }
 
 async function getRoles(): Promise<Role[]> {
@@ -87,17 +94,13 @@ function ensureStyle(foreground?: Role, background?: Role): string {
   return className;
 }
 
-function samePath(left: string, right: string): boolean {
-  return left.replace(/\\/gu, '/').toLowerCase() === right.replace(/\\/gu, '/').toLowerCase();
-}
-
 export async function applyRoleHighlights(
   editor: monaco.editor.IStandaloneCodeEditor,
   file: { path: string; content: string },
 ): Promise<void> {
   const old = decorationIds.get(editor) || [];
   const roles = await getRoles();
-  if (!roles.length || roles.some((role) => role.sourcePath && samePath(role.sourcePath, file.path))) {
+  if (!roles.length) {
     decorationIds.set(editor, editor.deltaDecorations(old, []));
     return;
   }

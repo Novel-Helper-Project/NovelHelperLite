@@ -34,7 +34,11 @@ import { useSettingsStore } from 'src/stores/settings';
 import { registerEditorCommands, unregisterEditorCommands } from 'src/services/editorCommands';
 import { saveFile } from 'src/services/fileSaver';
 import { setupMobileInputMethodAdapter } from 'src/utils/inputMethodAdapter';
-import { applyRoleHighlights, clearRoleHighlights } from 'src/services/roleHighlight';
+import {
+  applyRoleHighlights,
+  clearRoleHighlights,
+  ROLE_HIGHLIGHTS_CHANGED_EVENT,
+} from 'src/services/roleHighlight';
 
 const props = defineProps<{
   file: OpenFile;
@@ -49,6 +53,7 @@ const editorEl = ref<HTMLDivElement | null>(null);
 const settingsStore = useSettingsStore();
 let editor: monaco.editor.IStandaloneCodeEditor | null = null;
 let registeredCommandPath: string | null = null;
+let roleHighlightsChangedListener: (() => void) | null = null;
 
 const monacoTheme = settingsStore.isDarkMode ? 'vs-dark' : 'vs';
 
@@ -280,6 +285,12 @@ function isLargeFile(content: string): boolean {
   return content.length > threshold;
 }
 
+function refreshRoleHighlights(file: OpenFile = props.file): void {
+  if (!editor) return;
+  if (/\.(md|markdown|txt)$/iu.test(file.name)) void applyRoleHighlights(editor, file);
+  else clearRoleHighlights(editor);
+}
+
 onMounted(() => {
   if (!editorEl.value) return;
 
@@ -322,9 +333,9 @@ onMounted(() => {
   // 注册剪贴板命令
   registerCommandsForFile(props.file);
 
-  if (/\.(md|markdown|txt)$/iu.test(props.file.name)) {
-    void applyRoleHighlights(editor, props.file);
-  }
+  refreshRoleHighlights();
+  roleHighlightsChangedListener = () => refreshRoleHighlights();
+  window.addEventListener(ROLE_HIGHLIGHTS_CHANGED_EVENT, roleHighlightsChangedListener);
 
   // 注册保存快捷键 (Ctrl/Cmd + S)
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -431,11 +442,7 @@ onMounted(() => {
 
       // 重新注册此文件的剪贴板命令
       registerCommandsForFile(newFile);
-      if (/\.(md|markdown|txt)$/iu.test(newFile.name)) {
-        void applyRoleHighlights(editor, newFile);
-      } else {
-        clearRoleHighlights(editor);
-      }
+      refreshRoleHighlights(newFile);
     },
     { deep: false },
   );
@@ -459,6 +466,10 @@ onBeforeUnmount(() => {
   // 清理选择手柄的全局事件监听器
   window.removeEventListener('touchmove', onGlobalTouchMove);
   window.removeEventListener('touchend', onGlobalTouchEnd);
+  if (roleHighlightsChangedListener) {
+    window.removeEventListener(ROLE_HIGHLIGHTS_CHANGED_EVENT, roleHighlightsChangedListener);
+    roleHighlightsChangedListener = null;
+  }
 
   if (editor) {
     // 保存视图状态

@@ -12,28 +12,24 @@ import { saveFile } from 'src/services/fileSaver';
 import { useWorkspaceStore } from 'src/stores/workspace';
 import { invokeEditorCommand } from 'src/services/editorCommands';
 import { Notify } from 'quasar';
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
+import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
+import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
+import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
+import TypeScriptWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 
 /**
  * 配置 Monaco Editor 的 Web Workers
  */
-//TODO 需要支持更多类型的高亮worker
 if (typeof window !== 'undefined') {
   const globalWindow = window as unknown as Record<string, object>;
   globalWindow.MonacoEnvironment = {
-    getWorkerUrl: (moduleId: string, label: string) => {
-      if (label === 'json') {
-        return '/workers/json.worker.js';
-      }
-      if (label === 'css' || label === 'scss' || label === 'less') {
-        return '/workers/css.worker.js';
-      }
-      if (label === 'html' || label === 'handlebars' || label === 'razor') {
-        return '/workers/html.worker.js';
-      }
-      if (label === 'typescript' || label === 'javascript') {
-        return '/workers/ts.worker.js';
-      }
-      return '/workers/editor.worker.js';
+    getWorker: (_moduleId: string, label: string) => {
+      if (label === 'json') return new JsonWorker();
+      if (label === 'css' || label === 'scss' || label === 'less') return new CssWorker();
+      if (label === 'html' || label === 'handlebars' || label === 'razor') return new HtmlWorker();
+      if (label === 'typescript' || label === 'javascript') return new TypeScriptWorker();
+      return new EditorWorker();
     },
   };
 }

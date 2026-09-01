@@ -37,4 +37,16 @@ describe('Code role highlight compatibility', () => {
     ];
     expect(resolveRoleHighlightSegments('博丽灵梦', roles).map((item) => [item.start, item.end, item.foreground?.name, item.background?.name])).toEqual([[0, 2, '博丽灵梦', undefined], [2, 4, '灵梦', '灵梦']]);
   });
+
+  it('keeps role source metadata out of matching decisions', () => {
+    const role: Role = {
+      name: '示例人物',
+      type: '主角',
+      color: '#ff1e40',
+      sourcePath: '/novel-helper/character-gallery.md',
+    };
+    expect(resolveRoleHighlightSegments('# 示例人物', [role])).toMatchObject([
+      { start: 2, end: 6, foreground: role },
+    ]);
+  });
 });

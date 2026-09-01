@@ -7,6 +7,12 @@ import Fs from './filesystem';
 import type { FsEntry } from './filesystem/types';
 import type { OpenFile } from 'src/stores/workspace';
 import { useWorkspaceStore } from 'src/stores/workspace';
+import { invalidateRoleHighlights } from './roleHighlight';
+
+function notifyFileSaved(): void {
+  invalidateRoleHighlights();
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('workspace-files-changed'));
+}
 
 function resolveFsTarget(file: OpenFile): { dir: FsEntry; name: string } | null {
   const entry = file.fsEntry;
@@ -47,6 +53,7 @@ export async function saveFile(file: OpenFile, content?: string): Promise<void> 
       await file.onSave(contentToSave);
       updateCurrentContent(contentToSave);
       markCurrentFileSaved(contentToSave);
+      notifyFileSaved();
       return;
     } catch (error) {
       console.error('保存失败:', error);
@@ -62,6 +69,7 @@ export async function saveFile(file: OpenFile, content?: string): Promise<void> 
       await writable.close();
       updateCurrentContent(contentToSave);
       markCurrentFileSaved(contentToSave);
+      notifyFileSaved();
       return;
     } catch (error) {
       console.error('使用 FileSystemHandle 保存失败:', error);
@@ -76,6 +84,7 @@ export async function saveFile(file: OpenFile, content?: string): Promise<void> 
       await Fs.writeText(fsTarget.dir, fsTarget.name, contentToSave);
       updateCurrentContent(contentToSave);
       markCurrentFileSaved(contentToSave);
+      notifyFileSaved();
       return;
     } catch (error) {
       console.error('使用 Fs 写入失败:', error);
