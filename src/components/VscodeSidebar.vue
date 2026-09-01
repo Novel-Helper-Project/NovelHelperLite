@@ -9,6 +9,7 @@
         :class="{ 'is-active': tab.key === activeTab }"
         type="button"
         :title="tab.label"
+        :aria-label="tab.label"
         @click="handleTabClick(tab.key)"
       >
         <span class="material-icons">{{ tab.icon }}</span>
@@ -21,6 +22,7 @@
           class="activity-btn toggle-btn"
           type="button"
           :title="sidebarPanelVisible ? '隐藏侧边栏面板' : '显示侧边栏面板'"
+          :aria-label="sidebarPanelVisible ? '隐藏侧边栏面板' : '显示侧边栏面板'"
           @click="toggleSidebarPanel"
         >
           <span class="material-icons">{{
@@ -29,7 +31,7 @@
         </button>
 
         <!-- 设置按钮 -->
-        <button class="activity-btn settings-btn" type="button" title="设置" @click="openSettings">
+        <button class="activity-btn settings-btn" type="button" title="设置" aria-label="设置" @click="openSettings">
           <span class="material-icons">settings</span>
         </button>
       </div>
@@ -44,8 +46,10 @@
         <div class="panel-scroll">
           <FileExplorer v-show="activeTab === 'explorer'" />
           <SearchPanel v-show="activeTab === 'search'" />
+          <NotesOutlinePanel v-show="activeTab === 'notes'" />
+          <GitSyncPanel v-show="activeTab === 'git'" />
           <PanelPlaceholder
-            v-show="activeTab !== 'explorer' && activeTab !== 'search'"
+            v-show="!['explorer', 'search', 'notes', 'git'].includes(activeTab)"
             :label="activeTabLabel"
           />
         </div>
@@ -65,6 +69,8 @@
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue';
 import FileExplorer from './FileExplorer.vue';
 import SearchPanel from './SearchPanel.vue';
+import NotesOutlinePanel from './NotesOutlinePanel.vue';
+import GitSyncPanel from './GitSyncPanel.vue';
 import { useWorkspaceStore } from 'src/stores/workspace';
 import { useSettingsStore } from 'src/stores/settings';
 import { storage } from 'src/services/storage';
@@ -79,7 +85,9 @@ type SidebarTab = {
 const tabs: SidebarTab[] = [
   { key: 'explorer', label: '资源管理器', icon: 'folder' },
   { key: 'search', label: '搜索', icon: 'search' },
+  { key: 'notes', label: '便签与大纲', icon: 'library_books' },
   { key: 'git', label: '源代码管理', icon: 'fork_right' },
+  { key: 'dashboard', label: '创作工作台', icon: 'dashboard' },
   { key: 'debug', label: '运行调试', icon: 'bug_report' },
 ];
 
@@ -106,13 +114,18 @@ const activeTabLabel = computed(
   () => tabs.find((tab) => tab.key === activeTab.value)?.label ?? '侧栏',
 );
 
+const effectiveSidebarWidth = computed(() => {
+  if ($q.screen.width > 768) return sidebarWidth.value;
+  return Math.min(sidebarWidth.value, Math.max(0, $q.screen.width - ACTIVITY_BAR_WIDTH - 24));
+});
+
 const panelStyle = computed(() => ({
-  width: `${sidebarWidth.value}px`,
-  minWidth: `${sidebarWidth.value}px`,
+  width: `${effectiveSidebarWidth.value}px`,
+  minWidth: `${effectiveSidebarWidth.value}px`,
 }));
 
 const shellStyle = computed(() => ({
-  width: `${ACTIVITY_BAR_WIDTH + (sidebarPanelVisible.value ? sidebarWidth.value : 0)}px`,
+  width: `${ACTIVITY_BAR_WIDTH + (sidebarPanelVisible.value ? effectiveSidebarWidth.value : 0)}px`,
 }));
 
 const clampWidth = (value: number) =>
@@ -148,6 +161,10 @@ async function persistSidebarWidth(width: number) {
 
 // 处理标签点击
 function handleTabClick(tabKey: SidebarTab['key']) {
+  if (tabKey === 'dashboard') {
+    window.dispatchEvent(new CustomEvent('open-dashboard'));
+    return;
+  }
   if (!sidebarPanelVisible.value) {
     // 如果面板隐藏，先显示它并切换到对应标签
     sidebarPanelVisible.value = true;
@@ -375,6 +392,13 @@ const PanelPlaceholder = defineComponent({
   },
 });
 
+function handleOpenSidebarTab(event: Event) {
+  if (!(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
+  if (!tabs.some((tab) => tab.key === event.detail)) return;
+  sidebarPanelVisible.value = true;
+  activeTab.value = event.detail;
+}
+
 onMounted(async () => {
   try {
     await loadSidebarWidth();
@@ -382,6 +406,7 @@ onMounted(async () => {
     console.warn('初始化侧边栏失败，将使用默认值', error);
   }
   // 添加键盘事件监听
+  window.addEventListener('open-sidebar-tab', handleOpenSidebarTab);
   window.addEventListener('keydown', handleKeyDown);
 });
 onBeforeUnmount(() => {
@@ -389,6 +414,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('mousemove', handleMouseMove);
     window.removeEventListener('mouseup', stopResizing);
   }
+  window.removeEventListener('open-sidebar-tab', handleOpenSidebarTab);
   window.removeEventListener('keydown', handleKeyDown);
   document.body.style.userSelect = '';
 });

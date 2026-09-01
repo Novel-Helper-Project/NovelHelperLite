@@ -47,6 +47,7 @@ type WorkspaceState = {
   workspaceId: string;
   workspacePath: string;
   workspaceCapDirectory?: CapDirectory | null;
+  rootEntry: FsEntry | null;
   sidebarPanelVisible: boolean;
   shellVisible: boolean;
 };
@@ -58,6 +59,7 @@ const state = reactive<WorkspaceState>({
   workspaceId: '',
   workspacePath: '',
   workspaceCapDirectory: null,
+  rootEntry: null,
   sidebarPanelVisible: true,
   shellVisible: true,
 });
@@ -108,6 +110,10 @@ function setRootHandle(handle: FileSystemDirectoryHandle | null) {
   state.rootHandle = handle;
 }
 
+function setRootEntry(entry: FsEntry | null) {
+  state.rootEntry = entry;
+}
+
 function setSidebarPanelVisible(visible: boolean) {
   state.sidebarPanelVisible = visible;
   schedulePersist();
@@ -126,6 +132,25 @@ function updateCurrentContent(content: string) {
   if (idx >= 0) {
     const target = state.openFiles[idx];
     if (target) target.content = content;
+  }
+  schedulePersist();
+}
+
+async function reloadWorkspaceFilesFromDisk(): Promise<void> {
+  for (const file of state.openFiles) {
+    if (!file.fsEntry || file.fsEntry.kind !== 'file') continue;
+    try {
+      const content = await Fs.readText(file.fsEntry);
+      file.content = content;
+      file.savedContent = content;
+      file.isUnloaded = false;
+    } catch (error) {
+      console.warn(`同步后刷新文件失败: ${file.path}`, error);
+    }
+  }
+  if (state.currentFile) {
+    const current = state.openFiles.find((file) => file.path === state.currentFile?.path);
+    if (current) state.currentFile = current;
   }
   schedulePersist();
 }
@@ -693,9 +718,11 @@ export function useWorkspaceStore() {
     upsertAndFocus,
     setActiveFile,
     setRootHandle,
+    setRootEntry,
     setSidebarPanelVisible,
     setShellVisible,
     updateCurrentContent,
+    reloadWorkspaceFilesFromDisk,
     markCurrentFileSaved,
     closeFile,
     switchWorkspace,

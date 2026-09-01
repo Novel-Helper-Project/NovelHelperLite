@@ -47,20 +47,24 @@
           </div>
         </template>
         <div class="tab-spacer" :style="{ width: `${tabLayout.after}px` }" />
-        <div v-if="!workspace.openFiles.length" class="tab-placeholder">No Open Files</div>
+        <div v-if="surface === 'dashboard'" class="tab active dashboard-tab" title="创作工作台">
+          <span class="tab-label"><span class="material-icons tab-icon">dashboard</span>创作工作台</span>
+          <button class="tab-close" type="button" title="关闭工作台" @click="surface = 'editor'">×</button>
+        </div>
+        <div v-if="!workspace.openFiles.length && surface === 'editor'" class="tab-placeholder">No Open Files</div>
       </div>
     </div>
 
     <div class="row items-center justify-between editor-toolbar">
       <div class="column">
         <div class="text-subtitle2 text-white">
-          {{ workspace.currentFile?.name || '未选择文件' }}
+          {{ surface === 'dashboard' ? '创作工作台' : workspace.currentFile?.name || '未选择文件' }}
         </div>
         <div class="text-caption text-grey-5">
-          {{ currentPathLabel }}
+          {{ surface === 'dashboard' ? 'novel-helper/dashboard' : currentPathLabel }}
         </div>
       </div>
-      <div v-if="workspace.currentFile" class="row items-center gap-sm">
+      <div v-if="surface === 'editor' && workspace.currentFile" class="row items-center gap-sm">
         <q-btn
           v-for="action in toolbarActions"
           :key="action.id"
@@ -76,17 +80,8 @@
     </div>
 
     <div ref="editorBodyRef" class="editor-body">
-      <!-- 欢迎页面 -->
-      <div v-if="!workspace.currentFile" class="welcome">
-        <div class="welcome-title">欢迎使用 Novel Helper Lite</div>
-        <div class="welcome-subtitle">
-          在左侧选择文件或打开文件夹以开始 <br />
-          Novel Helper Lite 是 Novel
-          Helper(ANH)的姊妹项目，提供跨平台轻量化，模块化，本地化的小说和文本编辑器<br />Lite项目和ANH项目均由同一团队维护，致力于为用户提供最佳的阅读和写作体验。<br />如果需要更全面的功能，请使用
-          Novel Helper (ANH)。ANH是一个Vscode扩展，提供更丰富的功能和更强大的编辑体验。<br />官网：https://anh.sirrus.cc
-        </div>
-        <div class="welcome-hint">支持文本编辑、图片预览、多标签</div>
-      </div>
+      <WritingDashboard v-if="surface === 'dashboard'" />
+      <ProjectWelcome v-else-if="!workspace.currentFile" />
 
       <!-- 统一的编辑器容器 - 自动选择合适的编辑器 -->
       <keep-alive v-else :max="keepAliveMax">
@@ -118,6 +113,8 @@ import { useSettingsStore } from 'src/stores/settings';
 import { editorRegistry } from 'src/types/editorProvider';
 import type { ToolbarAction } from 'src/types/editorProvider';
 import EditorContainer from './EditorContainer.vue';
+import ProjectWelcome from './ProjectWelcome.vue';
+import WritingDashboard from './WritingDashboard.vue';
 import { saveFile } from 'src/services/fileSaver';
 
 const {
@@ -132,6 +129,7 @@ const {
 } = useWorkspaceStore();
 
 const settingsStore = useSettingsStore();
+const surface = ref<'editor' | 'dashboard'>('editor');
 
 // 动态计算 keep-alive 的 max 值
 const keepAliveMax = computed(() => {
@@ -204,6 +202,7 @@ const tabSizes = new Map<string, number>();
 const tabSizesVersion = ref(0);
 let tabTouchStartX: number | null = null;
 let tabTouchStartScroll = 0;
+let dashboardListener: (() => void) | null = null;
 const TAB_GAP = 4;
 const TAB_OVERSCAN = 120;
 
@@ -256,6 +255,11 @@ const currentPathLabel = computed(() => {
 });
 
 onMounted(() => {
+  dashboardListener = () => {
+    surface.value = 'dashboard';
+  };
+  window.addEventListener('open-dashboard', dashboardListener);
+
   revealListener = (event: Event) => handleRevealEvent(event);
   window.addEventListener('workspace-reveal', revealListener);
 
@@ -304,6 +308,13 @@ onMounted(() => {
   );
 
   watch(
+    () => workspace.currentFile?.uid,
+    (current, previous) => {
+      if (current !== previous && current !== undefined) surface.value = 'editor';
+    },
+  );
+
+  watch(
     () => workspace.openFiles.map((f) => f.path).join('|'),
     () => {
       void nextTick(() => {
@@ -332,6 +343,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (dashboardListener) {
+    window.removeEventListener('open-dashboard', dashboardListener);
+    dashboardListener = null;
+  }
   if (resizeObserver) {
     resizeObserver.disconnect();
     resizeObserver = null;
@@ -517,6 +532,7 @@ function getTabPosition(path: string): { start: number; end: number } | null {
 // 方案 B：Milkdown 完全使用 flex 布局填满 editor-body，不再单独计算高度
 
 async function activateTab(path: string) {
+  surface.value = 'editor';
   // 检查文件是否已卸载，如果是则先重新加载
   const file = workspace.openFiles.find((f) => f.path === path);
   if (file?.isUnloaded) {

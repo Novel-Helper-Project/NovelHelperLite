@@ -164,7 +164,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, reactive, ref, onMounted, onBeforeUnmount } from 'vue';
+import { computed, h, reactive, ref, onMounted, onBeforeUnmount, watch } from 'vue';
 
 // 添加 Capacitor 全局类型声明
 declare global {
@@ -188,6 +188,9 @@ import {
 } from 'src/services/workspacePersistence';
 // import type { Directory as CapDirectory } from '@capacitor/filesystem';
 import TreePanel from './TreePanel.vue';
+import { setGitWorkspaceRoot } from 'src/services/gitSync';
+import { setRoleHighlightRoot } from 'src/services/roleHighlight';
+import { useProjectStore } from 'src/stores/project';
 
 type ExplorerNode = TreeOption & {
   key: string;
@@ -293,9 +296,11 @@ const {
   state: workspace,
   upsertAndFocus,
   setRootHandle,
+  setRootEntry,
   switchWorkspace,
   closeFile,
 } = useWorkspaceStore();
+const projectStore = useProjectStore();
 
 const contextMenuOptions = computed(() => {
   const node = contextMenu.node;
@@ -326,6 +331,13 @@ const openedHeight = ref(220);
 const longPressTimer = ref<number | null>(null);
 const MIN_OPENED_HEIGHT = 80;
 const MAX_OPENED_HEIGHT = 400;
+
+watch(currentRootEntry, (entry) => {
+  setGitWorkspaceRoot(entry);
+  setRoleHighlightRoot(entry);
+  setRootEntry(entry);
+  void projectStore.setRoot(entry);
+}, { immediate: true });
 const openedTreeData = computed<TreeOption[]>(() =>
   openFiles.value.map((file) => ({
     key: file.path,
@@ -337,15 +349,30 @@ const openedTreeData = computed<TreeOption[]>(() =>
 
 onMounted(() => {
   void restoreLastWorkspace();
+  window.addEventListener('git-sync-completed', scheduleRefresh);
+  window.addEventListener('workspace-files-changed', handleWorkspaceFilesChanged);
+  window.addEventListener('open-workspace-requested', handleOpenWorkspaceRequested);
   window.addEventListener('click', globalListeners.click);
   window.addEventListener('contextmenu', globalListeners.contextmenu);
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('git-sync-completed', scheduleRefresh);
+  window.removeEventListener('workspace-files-changed', handleWorkspaceFilesChanged);
+  window.removeEventListener('open-workspace-requested', handleOpenWorkspaceRequested);
   window.removeEventListener('click', globalListeners.click);
   window.removeEventListener('contextmenu', globalListeners.contextmenu);
   stopFileWatcher();
 });
+
+function handleWorkspaceFilesChanged() {
+  scheduleRefresh();
+  void projectStore.refresh();
+}
+
+function handleOpenWorkspaceRequested() {
+  void pickWorkspace();
+}
 
 const fileIconMap: Record<string, string> = {
   md: 'description',

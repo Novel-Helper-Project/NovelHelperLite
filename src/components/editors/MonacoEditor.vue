@@ -34,6 +34,7 @@ import { useSettingsStore } from 'src/stores/settings';
 import { registerEditorCommands, unregisterEditorCommands } from 'src/services/editorCommands';
 import { saveFile } from 'src/services/fileSaver';
 import { setupMobileInputMethodAdapter } from 'src/utils/inputMethodAdapter';
+import { applyRoleHighlights, clearRoleHighlights } from 'src/services/roleHighlight';
 
 const props = defineProps<{
   file: OpenFile;
@@ -321,6 +322,10 @@ onMounted(() => {
   // 注册剪贴板命令
   registerCommandsForFile(props.file);
 
+  if (/\.(md|markdown|txt)$/iu.test(props.file.name)) {
+    void applyRoleHighlights(editor, props.file);
+  }
+
   // 注册保存快捷键 (Ctrl/Cmd + S)
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
     const content = editor?.getValue() ?? '';
@@ -426,8 +431,21 @@ onMounted(() => {
 
       // 重新注册此文件的剪贴板命令
       registerCommandsForFile(newFile);
+      if (/\.(md|markdown|txt)$/iu.test(newFile.name)) {
+        void applyRoleHighlights(editor, newFile);
+      } else {
+        clearRoleHighlights(editor);
+      }
     },
     { deep: false },
+  );
+
+  watch(
+    () => props.file.content,
+    (content) => {
+      if (!editor || !/\.(md|markdown|txt)$/iu.test(props.file.name)) return;
+      void applyRoleHighlights(editor, { path: props.file.path, content });
+    },
   );
 });
 
@@ -448,6 +466,7 @@ onBeforeUnmount(() => {
     if (viewState) {
       emit('update:viewState', viewState as unknown as EditorViewState);
     }
+    clearRoleHighlights(editor);
     editor.dispose();
     editor = null;
   }
