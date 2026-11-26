@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "ANH Lite Git Companion",
+  "version": "1.0.0",
+  "description": "Local CORS-free Git Smart HTTP relay for Andrea Novel Helper Lite (zero third-party proxy, tokens stay on your device).",
+  "permissions": [],
+  "host_permissions": [
+    "https://github.com/*",
+    "https://gitlab.com/*",
+    "https://gitee.com/*",
+    "https://codeberg.org/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*.pages.dev/*",
+        "https://*.andreafrederica.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_title": "ANH Lite Git Companion",
+    "default_popup": "popup.html"
+  }
+}

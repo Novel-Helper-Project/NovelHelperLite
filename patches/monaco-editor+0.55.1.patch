@@ -1,0 +1,68 @@
+diff --git a/node_modules/monaco-editor/esm/vs/editor/common/model/textModelStringEdit.js b/node_modules/monaco-editor/esm/vs/editor/common/model/textModelStringEdit.js
+index 281b687..55162d8 100644
+--- a/node_modules/monaco-editor/esm/vs/editor/common/model/textModelStringEdit.js
++++ b/node_modules/monaco-editor/esm/vs/editor/common/model/textModelStringEdit.js
+@@ -1,7 +1,17 @@
+ import { StringReplacement, StringEdit } from '../core/edits/stringEdit.js';
+ import { OffsetRange } from '../core/ranges/offsetRange.js';
+ 
+-function offsetEditFromContentChanges(contentChanges) {
++function offsetEditFromContentChanges(contentChanges, changeLengths) {
++    // Deferred text/EOL undo events contain sequential batches, each with its
++    // own coordinate space. Reverse edits within a batch, then compose batches.
++    if (changeLengths && changeLengths.length > 1) {
++        let start = 0;
++        return StringEdit.compose(changeLengths.map(length => {
++            const batch = contentChanges.slice(start, start + length);
++            start += length;
++            return offsetEditFromContentChanges(batch);
++        }));
++    }
+     const editsArr = contentChanges.map(c => new StringReplacement(OffsetRange.ofStartAndLength(c.rangeOffset, c.rangeLength), c.text));
+     editsArr.reverse();
+     const edits = new StringEdit(editsArr);
+diff --git a/node_modules/monaco-editor/esm/vs/editor/contrib/inlineCompletions/browser/model/inlineCompletionsSource.js b/node_modules/monaco-editor/esm/vs/editor/contrib/inlineCompletions/browser/model/inlineCompletionsSource.js
+index 8e1e782..60e0e78 100644
+--- a/node_modules/monaco-editor/esm/vs/editor/contrib/inlineCompletions/browser/model/inlineCompletionsSource.js
++++ b/node_modules/monaco-editor/esm/vs/editor/contrib/inlineCompletions/browser/model/inlineCompletionsSource.js
+@@ -68,7 +68,7 @@ let InlineCompletionsSource = class InlineCompletionsSource extends Disposable {
+             },
+             changeTracker: recordChangesLazy(() => ({ versionId: this._versionId })),
+             update: (reader, previousValue, changes) => {
+-                const edit = StringEdit.compose(changes.changes.map(c => c.change ? offsetEditFromContentChanges(c.change.changes) : StringEdit.empty).filter(isDefined));
++                const edit = StringEdit.compose(changes.changes.map(c => c.change ? offsetEditFromContentChanges(c.change.changes, c.change.detailedReasonsChangeLengths) : StringEdit.empty).filter(isDefined));
+                 if (edit.isEmpty()) {
+                     return previousValue;
+                 }
+diff --git a/node_modules/monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetVariables.js b/node_modules/monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetVariables.js
+--- a/node_modules/monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetVariables.js
++++ b/node_modules/monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetVariables.js
+@@ -104,6 +104,13 @@
+         return undefined;
+     }
+ }
++// A retained model can have a stable internal URI while its public document moves.
++// Let the embedding workbench supply resource variables without replacing the model.
++const modelVariableResolvers = new WeakMap();
++function registerSnippetVariableResolver(model, resolve) {
++    modelVariableResolvers.set(model, resolve);
++    return { dispose() { if (modelVariableResolvers.get(model) === resolve) { modelVariableResolvers.delete(model); } } };
++}
+ class ModelBasedVariableResolver {
+     constructor(_labelService, _model) {
+         this._labelService = _labelService;
+@@ -112,6 +119,8 @@
+     }
+     resolve(variable) {
+         const { name } = variable;
++        const supplied = modelVariableResolvers.get(this._model)?.(name);
++        if (supplied !== undefined) { return supplied; }
+         if (name === 'TM_FILENAME') {
+             return basename(this._model.uri.fsPath);
+         }
+@@ -320,4 +329,4 @@
+     }
+ }
+ 
+-export { ClipboardBasedVariableResolver, CommentBasedVariableResolver, CompositeSnippetVariableResolver, ModelBasedVariableResolver, RandomBasedVariableResolver, SelectionBasedVariableResolver, TimeBasedVariableResolver, WorkspaceBasedVariableResolver };
++export { ClipboardBasedVariableResolver, CommentBasedVariableResolver, CompositeSnippetVariableResolver, ModelBasedVariableResolver, RandomBasedVariableResolver, SelectionBasedVariableResolver, TimeBasedVariableResolver, WorkspaceBasedVariableResolver, registerSnippetVariableResolver };
