@@ -14,6 +14,8 @@ import org.eclipse.jgit.api.Status;
 import org.eclipse.jgit.lib.BranchTrackingStatus;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
+import org.eclipse.jgit.storage.file.FileBasedConfig;
+import org.eclipse.jgit.util.FS;
 import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider;
@@ -37,6 +39,71 @@ public class NativeGitPlugin extends Plugin {
         call.reject(safeMessage(error), error);
       }
     }, "anh-native-git").start();
+  }
+
+  /** App-wide Git identity is private to this Android app, never an invented system Git installation. */
+  private FileBasedConfig appGitConfig() throws Exception {
+    FileBasedConfig config = new FileBasedConfig(new File(getContext().getFilesDir(), "gitconfig"), FS.DETECTED);
+    config.load();
+    return config;
+  }
+
+  private String identityValue(org.eclipse.jgit.lib.Config config, String key) {
+    String value = config.getString("user", null, key);
+    return value == null ? "" : value;
+  }
+
+  @PluginMethod
+  public void identity(PluginCall call) {
+    execute(call, () -> {
+      File root = call.getString("path") == null ? null : workspace(call);
+      FileBasedConfig global = appGitConfig();
+      JSObject result = new JSObject();
+      boolean hasRepo = root != null && new File(root, ".git").exists();
+      result.put("version", "JGit");
+      result.put("installed", true);
+      result.put("hasRepo", hasRepo);
+      result.put("globalName", identityValue(global, "name"));
+      result.put("globalEmail", identityValue(global, "email"));
+      result.put("globalScopeLabel", "此设备的 ANH Lite");
+      String name = "", email = "";
+      if (hasRepo) {
+        try (Repository repository = openRepository(root)) {
+          name = identityValue(repository.getConfig(), "name");
+          email = identityValue(repository.getConfig(), "email");
+        }
+      }
+      result.put("localName", name);
+      result.put("localEmail", email);
+      return result;
+    });
+  }
+
+  @PluginMethod
+  public void configureIdentity(PluginCall call) {
+    execute(call, () -> {
+      String name = required(call, "name"), email = required(call, "email"), scope = required(call, "scope");
+      if (!email.matches(".+@.+") || (name + email).matches("(?s).*[\\r\\n\\x00].*")) {
+        throw new IllegalArgumentException("请填写有效的 Git 用户名和邮箱");
+      }
+      if ("local".equals(scope)) {
+        File root = workspace(call);
+        try (Repository repository = openRepository(root)) {
+          org.eclipse.jgit.lib.StoredConfig config = repository.getConfig();
+          config.setString("user", null, "name", name);
+          config.setString("user", null, "email", email);
+          config.save();
+        }
+      } else if ("global".equals(scope)) {
+        FileBasedConfig config = appGitConfig();
+        config.setString("user", null, "name", name);
+        config.setString("user", null, "email", email);
+        config.save();
+      } else {
+        throw new IllegalArgumentException("Git 身份作用域必须为 local 或 global");
+      }
+      return new JSObject();
+    });
   }
 
   @PluginMethod
@@ -81,12 +148,21 @@ public class NativeGitPlugin extends Plugin {
   public void commit(PluginCall call) {
     execute(call, () -> {
       try (Repository repository = openRepository(workspace(call)); Git git = new Git(repository)) {
+        if (!git.status().call().getConflicting().isEmpty()) throw new IllegalStateException("存在 Git 冲突，请先处理后再提交");
         git.add().addFilepattern(".").call();
         git.add().setUpdate(true).addFilepattern(".").call();
         Status status = git.status().call();
-        if (!status.hasUncommittedChanges()) return statusPayload(repository, status);
-        String name = value(call, "authorName", "ANH Lite");
-        String email = value(call, "authorEmail", "anh-lite@local");
+        if (!status.hasUncommittedChanges()) {
+          if (Boolean.TRUE.equals(call.getBoolean("requireChanges", false))) throw new IllegalStateException("没有需要创建初始提交的变更");
+          return statusPayload(repository, status);
+        }
+        FileBasedConfig global = appGitConfig();
+        String configuredName = identityValue(repository.getConfig(), "name");
+        String configuredEmail = identityValue(repository.getConfig(), "email");
+        if (configuredName.isEmpty()) configuredName = identityValue(global, "name");
+        if (configuredEmail.isEmpty()) configuredEmail = identityValue(global, "email");
+        String name = value(call, "authorName", configuredName.isEmpty() ? "ANH Lite" : configuredName);
+        String email = value(call, "authorEmail", configuredEmail.isEmpty() ? "anh-lite@local" : configuredEmail);
         String message = value(call, "message", "Sync from ANH Lite");
         git.commit().setMessage(message).setAuthor(name, email).setCommitter(name, email).call();
         return statusPayload(repository, git.status().call());
@@ -144,14 +220,18 @@ public class NativeGitPlugin extends Plugin {
     File target = new File(path);
     if (!target.isAbsolute()) target = new File(externalRoot, path);
     target = target.getCanonicalFile();
-    if (!target.toPath().startsWith(externalRoot.toPath())) throw new SecurityException("工作区必须位于已授权的外部存储目录");
-    if (!target.exists() && !target.mkdirs()) throw new IllegalStateException("无法创建工作区目录");
+    if (!target.equals(externalRoot) && !target.getPath().startsWith(externalRoot.getPath() + File.separator)) {
+      throw new SecurityException("工作区必须位于已授权的外部存储目录");
+    }
+    if (!target.exists()) throw new IllegalStateException("工作区目录不存在");
     if (!target.isDirectory()) throw new IllegalArgumentException("工作区路径不是目录");
     return target;
   }
 
   private Repository openRepository(File workspace) throws Exception {
-    return new FileRepositoryBuilder().findGitDir(workspace).setWorkTree(workspace).build();
+    File gitDir = new File(workspace, ".git");
+    if (!gitDir.isDirectory()) throw new IllegalStateException("当前目录不含 .git 仓库目录；暂不支持 worktree 的 .git 指针文件");
+    return new FileRepositoryBuilder().setGitDir(gitDir).setWorkTree(workspace).setMustExist(true).build();
   }
 
   private void ensureCloneTarget(File workspace) {

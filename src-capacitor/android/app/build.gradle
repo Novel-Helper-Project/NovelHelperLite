@@ -22,6 +22,20 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
+    sourceSets.androidTest.assets.srcDir layout.buildDirectory.dir('generated/anhNativeTestAssets')
+    compileOptions {
+        // JGit uses java.nio.file and newer Java library APIs, including on API 23–25.
+        coreLibraryDesugaringEnabled true
+    }
+}
+
+tasks.register('generateAnhNativeTestFixtures', Exec) {
+    workingDir file('../../..')
+    commandLine 'node', 'scripts/generate-android-native-fixtures.mjs',
+        layout.buildDirectory.dir('generated/anhNativeTestAssets').get().asFile.absolutePath
+}
+tasks.configureEach { task ->
+    if (task.name == 'preDebugAndroidTestBuild') task.dependsOn 'generateAnhNativeTestFixtures'
 }
 
 repositories {
@@ -31,6 +45,7 @@ repositories {
 }
 
 dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
@@ -38,6 +53,7 @@ dependencies {
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation 'androidx.test:core:1.6.1'
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
     implementation 'org.eclipse.jgit:org.eclipse.jgit:6.10.0.202406032230-r'
