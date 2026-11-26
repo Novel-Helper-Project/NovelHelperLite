@@ -1,14 +1,19 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+export { resolveNativeWorkspacePath } from './nativeWorkspacePath';
 import type { GitSyncConfig, GitSyncStatus } from './gitSync';
+import type { ProjectGitState } from '@anh/compat-core';
 
 type NativeGitOptions = GitSyncConfig & {
   path: string;
   authorName?: string;
   authorEmail?: string;
   message?: string;
+  requireChanges?: boolean;
 };
 
 interface NativeGitPlugin {
+  identity(options: { path?: string }): Promise<ProjectGitState>;
+  configureIdentity(options: { path?: string; name: string; email: string; scope: 'local' | 'global' }): Promise<void>;
   status(options: { path: string }): Promise<GitSyncStatus>;
   init(options: NativeGitOptions): Promise<GitSyncStatus>;
   cloneRepository(options: NativeGitOptions): Promise<GitSyncStatus>;
@@ -18,6 +23,13 @@ interface NativeGitPlugin {
 }
 
 const NativeGit = registerPlugin<NativeGitPlugin>('NativeGit');
+
+export function nativeGitIdentity(path?: string): Promise<ProjectGitState> {
+  return NativeGit.identity(path ? { path } : {});
+}
+export function nativeGitConfigureIdentity(path: string | undefined, name: string, email: string, scope: 'local' | 'global'): Promise<void> {
+  return NativeGit.configureIdentity({ ...(path ? { path } : {}), name, email, scope });
+}
 
 export function isNativeAndroidGit(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';

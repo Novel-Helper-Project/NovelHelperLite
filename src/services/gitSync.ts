@@ -1,5 +1,4 @@
-import git from 'isomorphic-git';
-import http from 'isomorphic-git/http/web';
+import { toRaw } from 'vue';
 import type { FsEntry } from 'src/services/filesystem';
 import Fs from 'src/services/filesystem';
 import { storage } from 'src/services/storage';
@@ -11,13 +10,35 @@ import {
   nativeGitPull,
   nativeGitPush,
   nativeGitStatus,
+  resolveNativeWorkspacePath,
 } from './nativeGit';
-import { createWebGitFilesystem, type WebGitFilesystem } from './webGitFilesystem';
+import { resolveProjectEntry } from './projectCompatibility';
+import { withWorkspaceMutation } from './workspaceMutation';
+import { checkpointTrackingDatabase } from './trackingDatabase';
+import { readGitWorkspaceIdentity } from './gitWorkspaceSetup';
+import {
+  countWebGitAheadBehind,
+  type GitCommitSummary,
+  type GitFileChange,
+  type GitRemoteInfo,
+  type WebGitCommitFilesResult,
+  type WebGitDiffResult,
+  type WebGitRemoteConfig,
+} from './webGitOperations';
+import { probeGitCompanionExtension } from './webGitCompanionBridge';
+import {
+  callExtHost,
+  ensureWebHandleWritePermission,
+  isStructuredCloneableDirectoryHandle,
+} from 'src/host/mainThreadHost';
+
+export type { GitCommitSummary, GitFileChange, GitRemoteInfo, WebGitCommitFilesResult, WebGitDiffResult };
 
 export type GitSyncConfig = {
   remoteUrl: string;
   branch?: string;
   token?: string;
+  corsProxy?: string;
 };
 
 export type GitSyncStatus = {
@@ -28,52 +49,92 @@ export type GitSyncStatus = {
   changed: number;
   lastSync?: number;
   message?: string;
+  error?: string;
   clean?: boolean;
   files?: string[];
+  staged?: GitFileChange[];
+  unstaged?: GitFileChange[];
   conflicts?: string[];
+  branches?: string[];
+  remotes?: GitRemoteInfo[];
+  recentCommits?: GitCommitSummary[];
+  hasHead?: boolean;
   repository?: boolean;
   diverged?: boolean;
+  configShadowed?: boolean;
 };
-
-type GitFs = WebGitFilesystem;
-type StatusMatrixRow = [string, number, number, number];
-
-const DIR = '/repo';
-const AUTHOR = { name: 'ANH Lite', email: 'anh-lite@local' };
 
 let workspaceRoot: FsEntry | null = null;
 let workspaceKey = '';
-let operation: Promise<unknown> = Promise.resolve();
 
 export function setGitWorkspaceRoot(root: FsEntry | null, key?: string): void {
-  workspaceRoot = root;
-  workspaceKey = key || root?.path || '';
+  workspaceRoot = root ? toRaw(root) : null;
+  workspaceKey = key || workspaceRoot?.path || '';
 }
 
 export function getGitWorkspaceRoot(): FsEntry | null {
   return workspaceRoot;
 }
 
-function configKey(): string {
-  return `git-sync-config:${encodeURIComponent(workspaceKey || 'default')}`;
+function plainConfig(config: GitSyncConfig): GitSyncConfig {
+  const raw = toRaw(config);
+  return {
+    remoteUrl: raw.remoteUrl || '',
+    ...(raw.branch !== undefined ? { branch: raw.branch } : {}),
+    ...(raw.token !== undefined ? { token: raw.token } : {}),
+    ...(raw.corsProxy !== undefined ? { corsProxy: raw.corsProxy } : {}),
+  };
 }
 
-function withLock<T>(task: () => Promise<T>): Promise<T> {
-  const next = operation.then(task, task);
-  operation = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
+async function remoteConfigWithTransport(config: GitSyncConfig): Promise<WebGitRemoteConfig> {
+  const base = plainConfig(config);
+  const companion = await probeGitCompanionExtension(180);
+  return {
+    ...base,
+    ...(companion.available ? { useCompanion: true } : {}),
+  };
+}
+
+/** Fast non-blocking probe checking whether the workspace root already contains a `.git` entry. */
+export async function probeWorkspaceHasDotGit(root: FsEntry | null): Promise<boolean> {
+  if (!root) return false;
+  const raw = toRaw(root);
+  const handle = toRaw(raw.webHandle) as FileSystemDirectoryHandle | undefined;
+  if (handle?.kind === 'directory') {
+    const direct = await handle
+      .getDirectoryHandle('.git')
+      .then(() => true)
+      .catch(() =>
+        handle
+          .getFileHandle('.git')
+          .then(() => true)
+          .catch(() => false),
+      );
+    if (direct) return true;
+  }
+  return Boolean(await resolveProjectEntry(raw, '.git').catch(() => null));
+}
+
+function configKey(key = workspaceKey): string {
+  return `git-sync-config:${encodeURIComponent(key || 'default')}`;
+}
+
+function withLock<T>(task: (root: FsEntry, key: string) => Promise<T>, checkpoint = true): Promise<T> {
+  const root = requireWorkspace();
+  const key = workspaceKey;
+  return withWorkspaceMutation(async () => {
+    if (checkpoint) await checkpointTrackingDatabase(root);
+    return task(root, key);
+  });
 }
 
 export async function loadGitSyncConfig(): Promise<GitSyncConfig> {
   return (await storage.get<GitSyncConfig>(configKey())) || { remoteUrl: '' };
 }
 
-export async function saveGitSyncConfig(config: GitSyncConfig): Promise<void> {
+export async function saveGitSyncConfig(config: GitSyncConfig, key = workspaceKey): Promise<void> {
   // Tokens remain in the active panel only. Browser storage and Android Preferences are not secret stores.
-  await storage.set(configKey(), { ...config, token: '' });
+  await storage.set(configKey(key), { ...config, token: '' });
 }
 
 function requireWorkspace(): FsEntry {
@@ -81,71 +142,15 @@ function requireWorkspace(): FsEntry {
   return workspaceRoot;
 }
 
-function nativeOptions(config: GitSyncConfig) {
-  const root = requireWorkspace();
-  if (!root.path) throw new Error('当前 Android 工作区没有可供原生 Git 使用的真实路径');
-  return { ...config, path: root.path };
-}
-
-function getWebFs(): GitFs {
+function requireWebHandle(root = requireWorkspace()): FileSystemDirectoryHandle {
   if (isNativeAndroidGit()) throw new Error('Android Git 应使用 JGit');
-  return createWebGitFilesystem(requireWorkspace());
+  const handle = toRaw(toRaw(root).webHandle) as FileSystemDirectoryHandle | undefined;
+  if (!handle || handle.kind !== 'directory') throw new Error('Web Git 需要浏览器工作区目录句柄');
+  return handle;
 }
 
-function auth(config: GitSyncConfig) {
-  return config.token ? () => ({ username: 'git', password: config.token }) : undefined;
-}
-
-async function hasWebRepository(fs: GitFs): Promise<boolean> {
-  try {
-    await git.resolveRef({ fs, dir: DIR, ref: 'HEAD' });
-    return true;
-  } catch {
-    try {
-      await fs.promises.stat('/repo/.git');
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
-async function hasWebHead(fs: GitFs): Promise<boolean> {
-  try {
-    await git.resolveRef({ fs, dir: DIR, ref: 'HEAD' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureOrigin(fs: GitFs, remoteUrl: string): Promise<void> {
-  if (!remoteUrl.trim()) return;
-  const remotes = await git.listRemotes({ fs, dir: DIR });
-  const current = remotes.find((remote) => remote.remote === 'origin');
-  if (current?.url === remoteUrl) return;
-  if (current) await git.deleteRemote({ fs, dir: DIR, remote: 'origin' });
-  await git.addRemote({ fs, dir: DIR, remote: 'origin', url: remoteUrl });
-}
-
-async function ensureWebRepository(fs: GitFs, config: GitSyncConfig): Promise<void> {
-  if (!(await hasWebRepository(fs))) {
-    await git.init({ fs, dir: DIR, defaultBranch: config.branch || 'main' });
-  }
-  await ensureOrigin(fs, config.remoteUrl.trim());
-}
-
-function matrixFiles(matrix: StatusMatrixRow[]): string[] {
-  return matrix.filter(([, head, workdir, stage]) => head !== workdir || workdir !== stage).map(([path]) => path);
-}
-
-async function conflictFiles(fs: GitFs, matrix: StatusMatrixRow[]): Promise<string[]> {
-  const conflicts: string[] = [];
-  for (const [filepath] of matrix) {
-    const status = await git.status({ fs, dir: DIR, filepath }).catch(() => 'unknown');
-    if (status === '*conflict*') conflicts.push(filepath);
-  }
-  return conflicts;
+async function nativeOptions(config: GitSyncConfig, root = requireWorkspace()) {
+  return { ...config, path: await resolveNativeWorkspacePath(root) };
 }
 
 export function countAheadBehind(localOids: readonly string[], remoteOids: readonly string[]): {
@@ -153,211 +158,252 @@ export function countAheadBehind(localOids: readonly string[], remoteOids: reado
   behind: number;
   diverged: boolean;
 } {
-  const local = new Set(localOids);
-  const remote = new Set(remoteOids);
-  const ahead = [...local].filter((oid) => !remote.has(oid)).length;
-  const behind = [...remote].filter((oid) => !local.has(oid)).length;
-  return { ahead, behind, diverged: ahead > 0 && behind > 0 };
+  return countWebGitAheadBehind(localOids, remoteOids);
 }
 
-async function readAheadBehind(
-  fs: GitFs,
-  branch: string,
-): Promise<{ ahead: number; behind: number; diverged: boolean }> {
-  const remoteRef = `refs/remotes/origin/${branch}`;
-  try {
-    const [localLog, remoteLog] = await Promise.all([
-      git.log({ fs, dir: DIR, ref: branch }),
-      git.log({ fs, dir: DIR, ref: remoteRef }),
-    ]);
-    return countAheadBehind(
-      localLog.map((item) => item.oid),
-      remoteLog.map((item) => item.oid),
-    );
-  } catch {
-    return { ahead: 0, behind: 0, diverged: false };
-  }
-}
-
-async function webStatus(config: GitSyncConfig, fs = getWebFs()): Promise<GitSyncStatus> {
-  if (!(await hasWebRepository(fs))) {
-    return {
-      configured: !!config.remoteUrl,
-      repository: false,
-      branch: config.branch || 'main',
-      ahead: 0,
-      behind: 0,
-      changed: 0,
-      clean: true,
-      message: '当前工作区尚未初始化 Git',
-    };
-  }
-  const matrix = (await git.statusMatrix({ fs, dir: DIR })) as StatusMatrixRow[];
-  const files = matrixFiles(matrix);
-  const conflicts = await conflictFiles(fs, matrix);
-  const branch =
-    (await git.currentBranch({ fs, dir: DIR, fullname: false }).catch(() => null)) ||
-    config.branch ||
-    'main';
-  const divergence = await readAheadBehind(fs, branch);
-  const remotes = await git.listRemotes({ fs, dir: DIR }).catch(() => []);
-  return {
-    configured: remotes.some((remote) => remote.remote === 'origin') || !!config.remoteUrl,
-    repository: true,
-    branch,
-    ...divergence,
-    changed: files.length,
-    clean: files.length === 0 && conflicts.length === 0,
-    files,
-    conflicts,
-  };
-}
-
-async function stageWebChanges(fs: GitFs): Promise<number> {
-  const matrix = (await git.statusMatrix({ fs, dir: DIR })) as StatusMatrixRow[];
-  const conflicts = await conflictFiles(fs, matrix);
-  if (conflicts.length) throw new Error(`存在 Git 冲突，请先处理：${conflicts.join('、')}`);
-  for (const [filepath, , workdir, stage] of matrix) {
-    if (workdir === 0) {
-      if (stage !== 0) await git.remove({ fs, dir: DIR, filepath });
-    } else if (workdir !== stage) {
-      await git.add({ fs, dir: DIR, filepath });
+export async function initGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
+  return withLock(async (root, key) => {
+    const branch = config.branch?.trim() || 'main';
+    if (isNativeAndroidGit()) {
+      const result = await nativeGitInit({ ...(await nativeOptions(config, root)), branch });
+      await saveGitSyncConfig({ ...config, branch }, key);
+      return { ...result, repository: true, message: '仓库初始化完成' };
     }
-  }
-  return matrix.filter(([, , workdir, stage]) => workdir !== stage).length;
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const opts = { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) };
+    const safeConfig = plainConfig({ ...config, branch });
+    await callExtHost('webGit.init', { handle, defaultBranch: branch }, opts);
+    const status = await callExtHost('webGit.status', { handle, config: safeConfig }, opts);
+    await saveGitSyncConfig({ ...config, branch }, key);
+    return { ...status, message: '仓库初始化完成' };
+  }, false);
 }
 
-async function fetchWeb(config: GitSyncConfig, fs: GitFs, branch: string): Promise<void> {
-  if (!config.remoteUrl.trim()) throw new Error('请填写 Git 远程仓库地址');
-  await ensureOrigin(fs, config.remoteUrl.trim());
-  await git.fetch({
-    fs,
-    http,
-    dir: DIR,
-    remote: 'origin',
-    ref: branch,
-    singleBranch: true,
-    onAuth: auth(config),
+export async function stageGitFiles(config: GitSyncConfig, paths?: string[]): Promise<GitSyncStatus> {
+  return withLock(async (root) => {
+    if (isNativeAndroidGit()) {
+      throw new Error('Android 端暂不支持单文件暂存，请直接使用提交操作');
+    }
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    return callExtHost(
+      'webGit.stage',
+      { handle, config: plainConfig(config), ...(paths ? { paths } : {}) },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
   });
 }
 
-function isMissingRemoteBranch(error: unknown): boolean {
-  const message = String(error).toLowerCase();
-  return ['empty', 'not found', 'no refspec', 'no such ref', 'could not find', "couldn't find"].some(
-    (fragment) => message.includes(fragment),
+export async function unstageGitFiles(config: GitSyncConfig, paths?: string[]): Promise<GitSyncStatus> {
+  return withLock(async (root) => {
+    if (isNativeAndroidGit()) {
+      throw new Error('Android 端暂不支持取消暂存');
+    }
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    return callExtHost(
+      'webGit.unstage',
+      { handle, config: plainConfig(config), ...(paths ? { paths } : {}) },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+  });
+}
+
+export async function discardGitFiles(config: GitSyncConfig, paths: string[]): Promise<GitSyncStatus> {
+  return withLock(async (root) => {
+    if (isNativeAndroidGit()) {
+      throw new Error('Android 端暂不支持单文件还原');
+    }
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    return callExtHost(
+      'webGit.discard',
+      { handle, config: plainConfig(config), paths },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+  });
+}
+
+export async function readGitFileDiff(path: string, staged: boolean): Promise<WebGitDiffResult> {
+  const root = requireWorkspace();
+  if (isNativeAndroidGit()) {
+    throw new Error('Android 端暂不支持内置 Git Diff 视图');
+  }
+  const handle = requireWebHandle(root);
+  return callExtHost(
+    'webGit.diff',
+    { handle, path, staged },
+    { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
   );
+}
+
+export async function readGitCommitFiles(oid: string): Promise<WebGitCommitFilesResult> {
+  const root = requireWorkspace();
+  if (isNativeAndroidGit()) {
+    throw new Error('Android 端暂不支持查看历史提交文件详情');
+  }
+  const handle = requireWebHandle(root);
+  return callExtHost(
+    'webGit.commitFiles',
+    { handle, oid },
+    { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+  );
+}
+
+export async function readGitCommitFileDiff(
+  oid: string,
+  path: string,
+  parentOid?: string | null,
+): Promise<WebGitDiffResult> {
+  const root = requireWorkspace();
+  if (isNativeAndroidGit()) {
+    throw new Error('Android 端暂不支持内置 Git Diff 视图');
+  }
+  const handle = requireWebHandle(root);
+  return callExtHost(
+    'webGit.commitFileDiff',
+    { handle, oid, path, ...(parentOid !== undefined ? { parentOid } : {}) },
+    { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+  );
+}
+
+export async function checkoutGitBranch(
+  config: GitSyncConfig,
+  branch: string,
+  create = false,
+): Promise<GitSyncStatus> {
+  return withLock(async (root, key) => {
+    if (isNativeAndroidGit()) {
+      throw new Error('Android 端暂不支持分支切换');
+    }
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const result = await callExtHost(
+      'webGit.checkout',
+      { handle, config: plainConfig(config), branch, create },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+    await saveGitSyncConfig({ ...config, branch: result.branch || branch }, key);
+    return result;
+  });
+}
+
+export async function fetchGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
+  return withLock(async (root, key) => {
+    if (isNativeAndroidGit()) {
+      return getGitStatus();
+    }
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const result = await callExtHost(
+      'webGit.fetch',
+      { handle, config: await remoteConfigWithTransport(config) },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+    await saveGitSyncConfig(config, key);
+    return result;
+  }, false);
 }
 
 export async function commitGitWorkspace(
   config: GitSyncConfig,
   message = `Sync from ANH Lite ${new Date().toISOString()}`,
+  options: { stagedOnly?: boolean } = {},
 ): Promise<GitSyncStatus> {
-  return withLock(async () => {
+  return withLock(async (root, key) => {
     if (isNativeAndroidGit()) {
-      try {
-        await nativeGitStatus(nativeOptions(config).path);
-      } catch {
-        await nativeGitInit(nativeOptions(config));
-      }
-      const result = await nativeGitCommit({ ...nativeOptions(config), message });
-      await saveGitSyncConfig(config);
+      const optionsNative = await nativeOptions(config, root);
+      if (!(await resolveProjectEntry(root, '.git'))) await nativeGitInit(optionsNative);
+      const result = await nativeGitCommit({ ...optionsNative, message });
+      await saveGitSyncConfig(config, key);
       return { ...result, message: '提交完成' };
     }
-    const fs = getWebFs();
-    await ensureWebRepository(fs, config);
-    const staged = await stageWebChanges(fs);
-    if (staged > 0) await git.commit({ fs, dir: DIR, message, author: AUTHOR });
-    await saveGitSyncConfig(config);
-    return { ...(await webStatus(config, fs)), message: staged ? '提交完成' : '没有需要提交的变更' };
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const identity = await readGitWorkspaceIdentity(root);
+    const result = await callExtHost(
+      'webGit.commit',
+      {
+        handle,
+        config: plainConfig(config),
+        message,
+        globalName: identity.globalName,
+        globalEmail: identity.globalEmail,
+        ...(options.stagedOnly !== undefined ? { stagedOnly: options.stagedOnly } : {}),
+      },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+    await saveGitSyncConfig(config, key);
+    return result;
   });
 }
 
 export async function pullGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
-  return withLock(async () => {
+  return withLock(async (root, key) => {
     if (isNativeAndroidGit()) {
-      const current = await nativeGitStatus(nativeOptions(config).path);
+      const options = await nativeOptions(config, root);
+      const current = await nativeGitStatus(options.path);
       if ((current.changed || 0) > 0 || current.clean === false) throw new Error('工作区存在未提交变更，请先提交后再拉取');
-      const result = await nativeGitPull(nativeOptions(config));
-      await saveGitSyncConfig(config);
+      const result = await nativeGitPull(options);
+      await saveGitSyncConfig(config, key);
       return { ...result, lastSync: Date.now(), message: '拉取完成' };
     }
-    const fs = getWebFs();
-    if (!(await hasWebRepository(fs))) throw new Error('当前工作区不是 Git 仓库，请先初始化提交或克隆');
-    if (!(await hasWebHead(fs))) throw new Error('当前仓库还没有本地提交；远程已有内容时请在空目录中克隆');
-    const before = await webStatus(config, fs);
-    if (!before.clean) throw new Error('工作区存在未提交变更或冲突，请先处理后再拉取');
-    const branch = before.branch || config.branch || 'main';
-    await fetchWeb(config, fs, branch);
-    const divergence = await readAheadBehind(fs, branch);
-    if (divergence.diverged) throw new Error('本地与远程分支已经分叉，Web Lite 不会自动合并；请在 Code 版处理后再同步');
-    if (divergence.behind > 0) {
-      await git.pull({
-        fs,
-        http,
-        dir: DIR,
-        remote: 'origin',
-        ref: branch,
-        singleBranch: true,
-        fastForwardOnly: true,
-        onAuth: auth(config),
-        author: AUTHOR,
-      });
-    }
-    await saveGitSyncConfig(config);
-    return { ...(await webStatus(config, fs)), lastSync: Date.now(), message: divergence.behind ? '拉取完成' : '已经是最新版本' };
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const result = await callExtHost(
+      'webGit.pull',
+      { handle, config: await remoteConfigWithTransport(config) },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+    await saveGitSyncConfig(config, key);
+    return result;
   });
 }
 
 export async function pushGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
-  return withLock(async () => {
+  return withLock(async (root, key) => {
     if (isNativeAndroidGit()) {
-      const current = await nativeGitStatus(nativeOptions(config).path);
+      const options = await nativeOptions(config, root);
+      const current = await nativeGitStatus(options.path);
       if ((current.changed || 0) > 0 || current.clean === false) throw new Error('工作区存在未提交变更，请先提交后再推送');
-      const result = await nativeGitPush(nativeOptions(config));
-      await saveGitSyncConfig(config);
+      const result = await nativeGitPush(options);
+      await saveGitSyncConfig(config, key);
       return { ...result, lastSync: Date.now(), message: '推送完成' };
     }
-    const fs = getWebFs();
-    if (!(await hasWebRepository(fs))) throw new Error('当前工作区不是 Git 仓库，请先初始化提交');
-    const before = await webStatus(config, fs);
-    if (!before.clean) throw new Error('工作区存在未提交变更或冲突，请先处理后再推送');
-    const branch = before.branch || config.branch || 'main';
-    await fetchWeb(config, fs, branch).catch((error) => {
-      if (!isMissingRemoteBranch(error)) throw error;
-    });
-    const divergence = await readAheadBehind(fs, branch);
-    if (divergence.behind > 0) throw new Error('远程包含本地尚未拉取的提交，请先拉取；不会执行强制推送');
-    await git.push({ fs, http, dir: DIR, remote: 'origin', ref: branch, onAuth: auth(config) });
-    await saveGitSyncConfig(config);
-    return { ...(await webStatus(config, fs)), lastSync: Date.now(), message: '推送完成' };
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const result = await callExtHost(
+      'webGit.push',
+      { handle, config: await remoteConfigWithTransport(config) },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+    await saveGitSyncConfig(config, key);
+    return result;
   });
 }
 
 export async function cloneGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
-  return withLock(async () => {
+  return withLock(async (root, key) => {
     const remoteUrl = config.remoteUrl.trim();
     if (!remoteUrl) throw new Error('请填写 Git 远程仓库地址');
     if (isNativeAndroidGit()) {
-      const result = await nativeGitClone(nativeOptions(config));
-      await saveGitSyncConfig(config);
+      const result = await nativeGitClone(await nativeOptions(config, root));
+      await saveGitSyncConfig(config, key);
       return { ...result, lastSync: Date.now(), message: '克隆完成' };
     }
-    const root = requireWorkspace();
-    const visible = (await Fs.list(root)).filter((entry) => entry.name !== '.git');
+    const visible = await Fs.list(root);
     if (visible.length) throw new Error('克隆只允许写入空工作区，请选择一个空目录');
-    const fs = getWebFs();
-    await git.clone({
-      fs,
-      http,
-      dir: DIR,
-      url: remoteUrl,
-      ref: config.branch || undefined,
-      singleBranch: true,
-      onAuth: auth(config),
-    });
-    await saveGitSyncConfig(config);
-    return { ...(await webStatus(config, fs)), lastSync: Date.now(), message: '克隆完成' };
-  });
+    const handle = requireWebHandle(root);
+    await ensureWebHandleWritePermission(handle);
+    const result = await callExtHost(
+      'webGit.clone',
+      { handle, config: await remoteConfigWithTransport(config) },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
+    await saveGitSyncConfig(config, key);
+    return result;
+  }, false);
 }
 
 export async function syncGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
@@ -365,19 +411,34 @@ export async function syncGitWorkspace(config: GitSyncConfig): Promise<GitSyncSt
 }
 
 export async function getGitStatus(): Promise<GitSyncStatus> {
-  const config = await loadGitSyncConfig();
+  const config = plainConfig(await loadGitSyncConfig());
   if (!workspaceRoot) return { configured: !!config.remoteUrl, repository: false, ahead: 0, behind: 0, changed: 0 };
   if (isNativeAndroidGit()) {
-    if (!workspaceRoot.path) return { configured: false, repository: false, ahead: 0, behind: 0, changed: 0 };
     try {
-      return { ...(await nativeGitStatus(workspaceRoot.path)), repository: true };
+      return { ...(await nativeGitStatus(await resolveNativeWorkspacePath(workspaceRoot))), repository: true };
     } catch (error) {
-      return { configured: !!config.remoteUrl, repository: false, ahead: 0, behind: 0, changed: 0, message: error instanceof Error ? error.message : String(error) };
+      const message = error instanceof Error ? error.message : String(error);
+      return { configured: !!config.remoteUrl, repository: false, ahead: 0, behind: 0, changed: 0, message, error: message };
     }
   }
   try {
-    return await webStatus(config);
+    const handle = requireWebHandle(workspaceRoot);
+    return await callExtHost(
+      'webGit.status',
+      { handle, config },
+      { forceInMemory: !isStructuredCloneableDirectoryHandle(handle) },
+    );
   } catch (error) {
-    return { configured: !!config.remoteUrl, repository: false, ahead: 0, behind: 0, changed: 0, message: error instanceof Error ? error.message : String(error) };
+    const hasDotGit = await probeWorkspaceHasDotGit(workspaceRoot);
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      configured: !!config.remoteUrl,
+      repository: hasDotGit,
+      ahead: 0,
+      behind: 0,
+      changed: 0,
+      message,
+      error: message,
+    };
   }
 }
