@@ -9,6 +9,7 @@ export async function list(dir: FsEntry): Promise<FsEntry[]> {
     kind: d.isDirectory() ? 'directory' : 'file',
     name: d.name,
     path: pathMod.join(base, d.name),
+    ...(d.isSymbolicLink() ? { symbolicLink: true } : {}),
   }));
   items.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'directory' ? -1 : 1));
   return items;
@@ -17,7 +18,9 @@ export async function list(dir: FsEntry): Promise<FsEntry[]> {
 export async function stat(entry: FsEntry): Promise<FsStat> {
   const fs = await import('node:fs/promises');
   const s = await fs.stat(entry.path!);
-  return { kind: s.isDirectory() ? 'directory' : 'file', size: s.size, modified: s.mtimeMs };
+  const link = await fs.lstat(entry.path!);
+  return { kind: s.isDirectory() ? 'directory' : 'file', size: s.size, modified: s.mtimeMs,
+    ...(link.isSymbolicLink() ? { symbolicLink: true } : {}) };
 }
 
 export async function readText(entry: FsEntry): Promise<string> {
@@ -51,12 +54,20 @@ export async function writeText(targetDir: FsEntry, name: string, content: strin
   return { kind: 'file', name, path: filePath };
 }
 
-export async function mkdir(targetDir: FsEntry, name: string): Promise<FsEntry> {
+export async function mkdir(targetDir: FsEntry, name: string, options?: { exclusive?: boolean }): Promise<FsEntry> {
   const fs = await import('node:fs/promises');
   const pathMod = await import('node:path');
   const dirPath = targetDir.path ? pathMod.join(targetDir.path, name) : name;
-  await fs.mkdir(dirPath, { recursive: true });
+  await fs.mkdir(dirPath, { recursive: !options?.exclusive });
   return { kind: 'directory', name, path: dirPath };
+}
+
+export async function writeBinary(targetDir: FsEntry, name: string, content: Uint8Array): Promise<FsEntry> {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const target = path.join(targetDir.path!, name);
+  await fs.writeFile(target, content);
+  return { kind: 'file', name, path: target };
 }
 
 export async function remove(entry: FsEntry): Promise<void> {
@@ -112,7 +123,8 @@ export async function move(
 
   try {
     await fs.rename(from, to);
-  } catch {
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'EXDEV') throw error;
     // fallback for cross-device moves
     await copy(entry, targetDir, { newName: destName });
     await remove(entry);

@@ -10,24 +10,32 @@ export type EditorCommandHandler = () => void | Promise<void>;
 
 export type EditorCommandSet = Partial<Record<EditorCommand, EditorCommandHandler>>;
 
-const commandRegistry = new Map<string, EditorCommandSet>();
+const commandRegistry = new Map<string, Map<number, EditorCommandSet>>();
 
-export function registerEditorCommands(path: string, commands: EditorCommandSet) {
+export function registerEditorCommands(path: string, commands: EditorCommandSet, instanceId = 0) {
   if (!path) return;
-  commandRegistry.set(path, commands);
+  const instances = commandRegistry.get(path) ?? new Map<number, EditorCommandSet>();
+  instances.set(instanceId, commands);
+  commandRegistry.set(path, instances);
 }
 
-export function unregisterEditorCommands(path: string) {
+export function unregisterEditorCommands(path: string, instanceId = 0) {
   if (!path) return;
-  commandRegistry.delete(path);
+  const instances = commandRegistry.get(path);
+  instances?.delete(instanceId);
+  if (!instances?.size) commandRegistry.delete(path);
 }
 
-export async function invokeEditorCommand(path: string, command: EditorCommand): Promise<EditorCommandResult> {
+export async function invokeEditorCommand(
+  path: string,
+  command: EditorCommand,
+  instanceId = 0,
+): Promise<EditorCommandResult> {
   if (!path) {
     return { ok: false, reason: '文件路径为空,无法定位编辑器实例' };
   }
 
-  const commands = commandRegistry.get(path);
+  const commands = commandRegistry.get(path)?.get(instanceId);
   if (!commands) {
     return {
       ok: false,

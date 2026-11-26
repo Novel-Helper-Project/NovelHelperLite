@@ -1,4 +1,4 @@
-import type { Component } from 'vue';
+import { ref, type Component } from 'vue';
 import type { OpenFile } from 'src/stores/workspace';
 
 /**
@@ -125,14 +125,27 @@ export interface EditorProvider {
  */
 class EditorRegistry {
   private providers: EditorProvider[] = [];
+  readonly revision = ref(0);
 
   /**
    * 注册编辑器提供器
    */
   register(provider: EditorProvider) {
+    if (this.providers.some((item) => item.id === provider.id))
+      throw new Error(`编辑器已注册：${provider.id}`);
     this.providers.push(provider);
     // 按优先级排序
     this.providers.sort((a, b) => b.priority - a.priority);
+    this.revision.value++;
+    return {
+      dispose: () => {
+        const index = this.providers.indexOf(provider);
+        if (index >= 0) {
+          this.providers.splice(index, 1);
+          this.revision.value++;
+        }
+      },
+    };
   }
 
   /**
@@ -153,7 +166,7 @@ class EditorRegistry {
       // 检查扩展名
       if (rule.extensions && rule.extensions.length > 0) {
         const fileName = file.name.toLowerCase();
-        if (rule.extensions.some(ext => fileName.endsWith(ext.toLowerCase()))) {
+        if (rule.extensions.some((ext) => fileName.endsWith(ext.toLowerCase()))) {
           return true;
         }
       }
@@ -195,7 +208,7 @@ class EditorRegistry {
       // 检查扩展名
       if (rule.extensions && rule.extensions.length > 0) {
         const fileName = file.name.toLowerCase();
-        if (rule.extensions.some(ext => fileName.endsWith(ext.toLowerCase()))) {
+        if (rule.extensions.some((ext) => fileName.endsWith(ext.toLowerCase()))) {
           return rule;
         }
       }
@@ -222,7 +235,8 @@ class EditorRegistry {
    * 获取所有支持该文件的编辑器(按优先级排序,默认不包含二级匹配)
    */
   getCompatibleEditors(file: OpenFile, includeSecondary = false): EditorProvider[] {
-    return this.providers.filter(provider => this.canHandle(provider, file, includeSecondary));
+    void this.revision.value;
+    return this.providers.filter((provider) => this.canHandle(provider, file, includeSecondary));
   }
 
   /**
@@ -266,7 +280,7 @@ class EditorRegistry {
    * 根据编辑器 ID 获取编辑器
    */
   getEditorById(editorId: string): EditorProvider | null {
-    return this.providers.find(p => p.id === editorId) || null;
+    return this.providers.find((p) => p.id === editorId) || null;
   }
 
   /**
@@ -289,7 +303,7 @@ class EditorRegistry {
 
     // 过滤可见的按钮并按 order 排序
     return editor.toolbarActions
-      .filter(action => {
+      .filter((action) => {
         if (typeof action.visible === 'function') {
           return action.visible(file);
         }

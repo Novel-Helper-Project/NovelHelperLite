@@ -7,7 +7,14 @@ import Fs from './filesystem';
 import type { FsEntry } from './filesystem/types';
 import type { OpenFile } from 'src/stores/workspace';
 import { useWorkspaceStore } from 'src/stores/workspace';
+import { codeDocumentSaved } from './codeDocumentSignals';
 import { invalidateRoleHighlights } from './roleHighlight';
+import { withWorkspaceMutation } from './workspaceMutation';
+import { readProjectText, writeProjectText } from './projectCompatibility';
+import { toRaw } from 'vue';
+import { workspaceRelativePath } from './workspacePaths';
+import { prepareWorkspaceSave } from './workspaceSaveParticipants';
+import { callExtHost, isStructuredCloneableFileHandle } from 'src/host/mainThreadHost';
 
 function notifyFileSaved(): void {
   invalidateRoleHighlights();
@@ -43,17 +50,61 @@ function resolveFsTarget(file: OpenFile): { dir: FsEntry; name: string } | null 
  * @param file 要保存的文件对象
  * @param content 文件内容,如果不提供则使用 file.content
  */
-export async function saveFile(file: OpenFile, content?: string): Promise<void> {
-  const { updateCurrentContent, markCurrentFileSaved } = useWorkspaceStore();
+export function saveFile(file: OpenFile, content?: string, assertCurrent: () => void = () => {}): Promise<void> {
+  assertCurrent();
+  if (file.webviewId) return Promise.reject(new Error('Webview panels are not text documents'));
+  // A tab carries local view state; saving always targets its canonical document.
+  file = useWorkspaceStore().state.openFiles.find(document => document.uid === file.uid) ?? file;
+  if (file.isReadonly) return Promise.reject(new Error('文档为只读'));
+  const text = content ?? file.content;
+  const participants = prepareWorkspaceSave(file);
+  if (file.resourceUri) {
+    // A FileSystemProvider owns its storage transaction and may itself write
+    // workspace files. Holding that same gate while calling it deadlocks.
+    return (async () => {
+      assertCurrent();
+      if (file.isReadonly) throw new Error('文档为只读');
+      await writeFileContent(file, text);
+      await withWorkspaceMutation(async token => { assertCurrent(); await participants(token); });
+    })();
+  }
+  return withWorkspaceMutation(async token => {
+    // Optional callers can retire queued saves before any physical write begins.
+    assertCurrent();
+    if (file.isReadonly) throw new Error('文档为只读');
+    await writeFileContent(file, text);
+    await participants(token);
+  });
+}
+
+async function writeFileContent(file: OpenFile, content?: string): Promise<void> {
+  const markFileSaved = (savedFile: OpenFile, text: string) => {
+    useWorkspaceStore().markFileSaved(savedFile, text);
+    codeDocumentSaved.fire(savedFile.uid);
+  };
   const contentToSave = content ?? file.content;
+
+  if (file.workspaceRoot && file.fsEntry && !file.isSettings) {
+    // Resolve again by the current path: a Web move may invalidate the old handle,
+    // and note callbacks created before a rename still close over their old path.
+    const path = workspaceRelativePath(file.workspaceRoot, file.path);
+    const disk = await readProjectText(file.workspaceRoot, path);
+    if (disk === null) throw new Error('文件已被移动或删除，请刷新工作区');
+    if (file.savedContent !== undefined && disk !== file.savedContent && disk !== contentToSave) throw new Error('文件已被其他程序修改，请保留当前文字后比较磁盘版本');
+    const entry = await writeProjectText(file.workspaceRoot, path, contentToSave);
+    file.fsEntry = entry;
+    if (entry.webHandle?.kind === 'file') file.handle = entry.webHandle;
+    markFileSaved(file, contentToSave);
+    notifyFileSaved();
+    return;
+  }
 
   // 如果有自定义保存回调(例如设置文件),优先使用
   if (file.onSave) {
     try {
       await file.onSave(contentToSave);
-      updateCurrentContent(contentToSave);
-      markCurrentFileSaved(contentToSave);
-      notifyFileSaved();
+      markFileSaved(file, contentToSave);
+      if (!file.resourceUri) notifyFileSaved();
       return;
     } catch (error) {
       console.error('保存失败:', error);
@@ -61,14 +112,18 @@ export async function saveFile(file: OpenFile, content?: string): Promise<void> 
     }
   }
 
-  // 优先使用 File System Access API(Web 模式下有 handle 时直接用)
+  // 优先使用 File System Access API(Web 模式下有 handle 时直接交由 Extension Host Worker 异步写入)
   if (file.handle && file.handle.kind === 'file') {
     try {
-      const writable = await file.handle.createWritable();
-      await writable.write(contentToSave);
-      await writable.close();
-      updateCurrentContent(contentToSave);
-      markCurrentFileSaved(contentToSave);
+      const rawHandle = toRaw(file.handle);
+      if (isStructuredCloneableFileHandle(rawHandle)) {
+        await callExtHost('webFs.writeFileHandle', { handle: rawHandle, content: contentToSave });
+      } else {
+        const writable = await rawHandle.createWritable();
+        await writable.write(contentToSave);
+        await writable.close();
+      }
+      markFileSaved(file, contentToSave);
       notifyFileSaved();
       return;
     } catch (error) {
@@ -82,8 +137,7 @@ export async function saveFile(file: OpenFile, content?: string): Promise<void> 
   if (fsTarget) {
     try {
       await Fs.writeText(fsTarget.dir, fsTarget.name, contentToSave);
-      updateCurrentContent(contentToSave);
-      markCurrentFileSaved(contentToSave);
+      markFileSaved(file, contentToSave);
       notifyFileSaved();
       return;
     } catch (error) {

@@ -1,3 +1,4 @@
+import { toRaw } from 'vue';
 import type { Directory as CapDirectory } from '@capacitor/filesystem';
 import { storage } from './storage';
 import Fs, { type FsEntry, type FsPlatform } from './filesystem';
@@ -107,7 +108,8 @@ export async function persistLastWorkspace(entry: FsEntry): Promise<void> {
         console.warn('无法保存最近打开的文件夹元数据', error);
     }
 
-    await writeHandle(entry.webHandle && entry.webHandle.kind === 'directory' ? entry.webHandle : null);
+    const rawHandle = entry.webHandle ? toRaw(entry.webHandle) : null;
+    await writeHandle(rawHandle && rawHandle.kind === 'directory' ? rawHandle : null);
 }
 
 export async function loadLastWorkspace() {
@@ -130,4 +132,61 @@ export async function clearPersistedWorkspace(): Promise<void> {
         console.warn('清除最近文件夹信息失败', error);
     }
     await writeHandle(null);
+}
+
+type LocalWorkspaceIdentity = { id: string; handle: FileSystemDirectoryHandle };
+let identityQueue: Promise<unknown> = Promise.resolve();
+const sessionIdentities: LocalWorkspaceIdentity[] = [];
+
+/** Recover the actual directory capability, never infer a browser folder from its display name. */
+export async function getWorkspaceIdentityHandle(id: string): Promise<FileSystemDirectoryHandle | null> {
+    const local = sessionIdentities.find(item => item.id === id);
+    if (local) return local.handle;
+    const db = await openHandleDatabase();
+    if (!db) return null;
+    try {
+        const saved = await new Promise<LocalWorkspaceIdentity[]>((resolve, reject) => {
+            const request = db.transaction(HANDLE_STORE_NAME, 'readonly').objectStore(HANDLE_STORE_NAME).get('workspace-identities');
+            request.onsuccess = () => resolve((request.result as LocalWorkspaceIdentity[] | undefined) ?? []);
+            request.onerror = () => reject(new Error('无法读取工作区目录授权'));
+        });
+        return saved.find(item => item.id === id)?.handle ?? null;
+    } finally { db.close(); }
+}
+
+/** Device UI identity: different browser folders can have exactly the same name. */
+export function getLocalWorkspaceIdentity(entry: FsEntry): Promise<string> {
+    const resolve = async (): Promise<string> => {
+        const rawHandle = entry.webHandle ? toRaw(entry.webHandle) : null;
+        if (!rawHandle || rawHandle.kind !== 'directory') {
+            return `local:${entry.capDirectory ?? 'node'}:${entry.path ?? entry.name}`;
+        }
+        const handle = rawHandle;
+        const db = await openHandleDatabase();
+        try {
+            const saved = db ? await new Promise<LocalWorkspaceIdentity[]>((resolve, reject) => {
+                const tx = db.transaction(HANDLE_STORE_NAME, 'readonly');
+                const request = tx.objectStore(HANDLE_STORE_NAME).get('workspace-identities');
+                request.onsuccess = () => resolve((request.result as LocalWorkspaceIdentity[] | undefined) ?? []);
+                request.onerror = () => reject(new Error(request.error?.message ?? '无法读取本设备工作区标识'));
+            }) : [];
+            for (const item of [...sessionIdentities, ...saved]) {
+                try {
+                    if (await handle.isSameEntry(item.handle)) return item.id;
+                } catch { /* An old, revoked handle must not block a different workspace. */ }
+            }
+            const item = { id: `${db ? 'web' : 'session'}:${crypto.randomUUID()}`, handle };
+            sessionIdentities.push(item);
+            if (db) await new Promise<void>((resolve, reject) => {
+                const tx = db.transaction(HANDLE_STORE_NAME, 'readwrite');
+                tx.objectStore(HANDLE_STORE_NAME).put([...saved, item], 'workspace-identities');
+                tx.oncomplete = () => resolve();
+                tx.onabort = tx.onerror = () => reject(new Error('无法保存本设备工作区标识'));
+            });
+            return item.id;
+        } finally { db?.close(); }
+    };
+    const next = identityQueue.then(resolve, resolve);
+    identityQueue = next.then(() => undefined, () => undefined);
+    return next;
 }

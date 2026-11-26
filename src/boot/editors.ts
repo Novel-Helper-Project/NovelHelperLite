@@ -1,16 +1,33 @@
 import { boot } from 'quasar/wrappers';
 import { editorRegistry } from 'src/types/editorProvider';
 import type { EditorProvider } from 'src/types/editorProvider';
-import MonacoEditor from 'src/components/editors/MonacoEditor.vue';
-import ImageEditor from 'src/components/editors/ImageEditor.vue';
-import SettingsEditor from 'src/components/editors/SettingsEditor.vue';
-import MilkdownEditorWrapper from 'src/components/editors/MilkdownEditorWrapper.vue';
-// UmoViewerEditor 改为动态导入，避免其依赖影响全局事件监听器
 import { defineAsyncComponent, markRaw } from 'vue';
-const UmoViewerEditor = defineAsyncComponent(() => import('src/components/editors/UmoViewerEditor.vue'));
+import MonacoEditor from 'src/components/editors/MonacoEditor.vue';
+// Heavy optional editors are loaded lazily so cold startup stays fast.
+const ImageEditor = defineAsyncComponent(
+  () => import('src/components/editors/ImageEditor.vue'),
+);
+const SettingsEditor = defineAsyncComponent(
+  () => import('src/components/editors/SettingsEditor.vue'),
+);
+const MonacoDiffEditor = defineAsyncComponent(
+  () => import('src/components/editors/MonacoDiffEditor.vue'),
+);
+const CsvEditor = defineAsyncComponent(
+  () => import('src/components/editors/CsvEditor.vue'),
+);
+const MilkdownEditorWrapper = defineAsyncComponent(
+  () => import('src/components/editors/MilkdownEditorWrapper.vue'),
+);
+// UmoViewerEditor 改为动态导入，避免其依赖影响全局事件监听器
+const UmoViewerEditor = defineAsyncComponent(
+  () => import('src/components/editors/UmoViewerEditor.vue'),
+);
 import { saveFile } from 'src/services/fileSaver';
-import { useWorkspaceStore } from 'src/stores/workspace';
 import { invokeEditorCommand } from 'src/services/editorCommands';
+import { editorInstanceId } from 'src/services/editorTabIdentity';
+import { registerEditorTitleDefaults } from 'src/services/editorTitleDefaults';
+import { registerMonacoJsonLanguages } from 'src/services/monacoJsonLanguages';
 import { Notify } from 'quasar';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
@@ -51,6 +68,22 @@ const settingsEditorProvider: EditorProvider = {
 };
 
 /**
+ * Monaco 差异对比编辑器提供器 (Git Diff)
+ */
+const monacoDiffEditorProvider: EditorProvider = {
+  id: 'monaco-diff',
+  name: '差异对比',
+  description: 'VS Code 风格 Git 文件差异对比视图',
+  component: markRaw(MonacoDiffEditor),
+  supportedFileTypes: [
+    {
+      matcher: (file) => !!file.diffData,
+    },
+  ],
+  priority: 95,
+};
+
+/**
  * 图片编辑器提供器
  */
 const imageEditorProvider: EditorProvider = {
@@ -65,6 +98,53 @@ const imageEditorProvider: EditorProvider = {
     },
   ],
   priority: 90,
+};
+
+/**
+ * CSV / TSV 可视化表格编辑器提供器
+ */
+const csvEditorProvider: EditorProvider = {
+  id: 'csv-table',
+  name: 'CSV 表格编辑器',
+  description: '电子表格视图编辑 CSV / TSV 文件，支持筛选、排序、多格粘贴与行列管理',
+  component: markRaw(CsvEditor),
+  supportedFileTypes: [
+    {
+      matcher: (file) =>
+        !file.diffData &&
+        !file.isImage &&
+        !file.isSettings &&
+        /\.(?:csv|tsv)$/i.test(file.name) &&
+        file.editorMode !== 'monaco',
+    },
+  ],
+  priority: 60,
+  toolbarActions: [
+    {
+      id: 'save',
+      icon: 'save',
+      title: '保存文件 (Ctrl+S)',
+      order: 100,
+      disabled: (file) => {
+        if (file.onSave) return false;
+        if (file.handle && file.handle.kind === 'file') return false;
+        if (file.fsEntry && file.fsEntry.kind === 'file') return false;
+        return true;
+      },
+      onClick: async (file) => {
+        await saveFile(file);
+      },
+    },
+    {
+      id: 'switch-to-monaco',
+      icon: 'code',
+      title: '切换到源码编辑器 (Monaco)',
+      order: 200,
+      onClick: (file) => {
+        file.editorMode = 'monaco';
+      },
+    },
+  ],
 };
 
 /**
@@ -96,6 +176,7 @@ const milkdownEditorProvider: EditorProvider = {
       order: 100,
       disabled: (file) => {
         // 检查是否有可写目标
+        if (file.onSave) return false;
         if (file.handle && file.handle.kind === 'file') return false;
         if (file.fsEntry && file.fsEntry.kind === 'file') return false;
         return true;
@@ -110,8 +191,7 @@ const milkdownEditorProvider: EditorProvider = {
       title: '切换到 Monaco 编辑器',
       order: 200,
       onClick: (file) => {
-        const { setEditorMode } = useWorkspaceStore();
-        setEditorMode(file.path, 'monaco');
+        file.editorMode = 'monaco';
       },
     },
   ],
@@ -129,38 +209,95 @@ const monacoEditorProvider: EditorProvider = {
     {
       // 一级匹配:明确支持的文本文件扩展名
       extensions: [
-        '.txt', '.md', '.markdown',
-        '.js', '.jsx', '.ts', '.tsx',
-        '.json', '.jsonc',
-        '.html', '.htm', '.xml',
-        '.css', '.scss', '.less',
-        '.vue', '.svelte',
-        '.py', '.java', '.c', '.cpp', '.h', '.hpp',
-        '.rs', '.go', '.rb', '.php',
-        '.sh', '.bash', '.zsh',
-        '.yaml', '.yml', '.toml', '.ini', '.conf',
-        '.log', '.gitignore', '.env',
+        '.txt',
+        '.md',
+        '.markdown',
+        '.js',
+        '.jsx',
+        '.ts',
+        '.tsx',
+        '.json',
+        '.jsonc',
+        '.json5',
+        '.ojson',
+        '.rjson',
+        '.ojson5',
+        '.rjson5',
+        '.tjson5',
+        '.html',
+        '.htm',
+        '.xml',
+        '.css',
+        '.scss',
+        '.less',
+        '.vue',
+        '.svelte',
+        '.py',
+        '.java',
+        '.c',
+        '.cpp',
+        '.h',
+        '.hpp',
+        '.rs',
+        '.go',
+        '.rb',
+        '.php',
+        '.sh',
+        '.bash',
+        '.zsh',
+        '.yaml',
+        '.yml',
+        '.toml',
+        '.ini',
+        '.conf',
+        '.log',
+        '.gitignore',
+        '.wcignore',
+        '.env',
       ],
-      mimeTypes: ['text/*', 'application/json', 'application/javascript'],
+    },
+    {
+      // CSV/TSV 默认由 CSV 表格编辑器打开，切到 monaco 模式后由 Monaco 接管
+      matcher: (file) => /\.(?:csv|tsv)$/i.test(file.name) && file.editorMode === 'monaco',
+    },
+    {
+      // 通用文本 MIME（排除默认由 CSV 表格编辑器接管的 CSV/TSV）
+      matcher: (file) => {
+        if (/\.(?:csv|tsv)$/i.test(file.name) && file.editorMode !== 'monaco') return false;
+        const mime = file.mime?.toLowerCase() ?? '';
+        if (!mime) return false;
+        if (mime === 'text/csv' || mime === 'text/tab-separated-values') {
+          return file.editorMode === 'monaco';
+        }
+        return (
+          mime.startsWith('text/') ||
+          mime === 'application/json' ||
+          mime === 'application/json5' ||
+          mime === 'application/javascript'
+        );
+      },
     },
     {
       // 二级匹配:未知文件类型的兜底处理(需要用户确认)
       secondary: true,
-      confirmMessage: `<div style="color: var(--vscode-text);">
-        <p>此文件的类型未知,可能是二进制文件或不适合文本编辑的文件。</p>
-        <p style="margin-top: 8px;"><strong>强制使用文本编辑器打开可能会:</strong></p>
-        <ul style="margin: 8px 0; padding-left: 20px;">
-          <li>显示乱码</li>
-          <li>损坏文件内容</li>
-          <li>导致文件无法正常使用</li>
-        </ul>
-        <p style="margin-top: 8px;">是否仍要强制打开?</p>
-      </div>`,
+      confirmMessage: [
+        '此文件的类型未知，可能是二进制文件或不适合文本编辑的文件。',
+        '',
+        '强制使用文本编辑器打开可能会：',
+        '• 显示乱码',
+        '• 损坏文件内容',
+        '• 导致文件无法正常使用',
+        '',
+        '是否仍要强制打开？',
+      ].join('\n'),
       matcher: (file) => {
-        // 不处理图片和设置
-        if (file.isImage || file.isSettings) return false;
-        // 如果明确指定了 milkdown 模式则不处理
-        if (file.editorMode === 'milkdown') return false;
+        // 不处理图片、设置、差异对比视图和虚拟 Git Diff 标签
+        if (file.isImage || file.isSettings || file.diffData) return false;
+        if (file.path.startsWith('__git_diff__:') || file.path.startsWith('__git_commit_diff__:')) {
+          return false;
+        }
+        // 如果明确指定了 milkdown 或 csv-table 模式则不处理
+        if (file.editorMode === 'milkdown' || file.editorMode === 'csv-table') return false;
         // 其他未知类型的文件,作为二级匹配候选
         return true;
       },
@@ -174,7 +311,7 @@ const monacoEditorProvider: EditorProvider = {
       title: '剪切 (Ctrl+X)',
       order: 10,
       onClick: async (file) => {
-        const result = await invokeEditorCommand(file.path, 'cut');
+        const result = await invokeEditorCommand(file.path, 'cut', editorInstanceId(file));
         if (!result.ok) {
           console.warn('[MonacoEditor][cut] failed', result);
           const caption = result.reason;
@@ -193,7 +330,7 @@ const monacoEditorProvider: EditorProvider = {
       title: '复制 (Ctrl+C)',
       order: 20,
       onClick: async (file) => {
-        const result = await invokeEditorCommand(file.path, 'copy');
+        const result = await invokeEditorCommand(file.path, 'copy', editorInstanceId(file));
         if (!result.ok) {
           console.warn('[MonacoEditor][copy] failed', result);
           const caption = result.reason;
@@ -212,7 +349,7 @@ const monacoEditorProvider: EditorProvider = {
       title: '粘贴 (Ctrl+V)',
       order: 30,
       onClick: async (file) => {
-        const result = await invokeEditorCommand(file.path, 'paste');
+        const result = await invokeEditorCommand(file.path, 'paste', editorInstanceId(file));
         if (!result.ok) {
           console.warn('[MonacoEditor][paste] failed', result);
           const caption = result.reason;
@@ -232,6 +369,7 @@ const monacoEditorProvider: EditorProvider = {
       order: 100,
       disabled: (file) => {
         // 检查是否有可写目标
+        if (file.onSave) return false;
         if (file.handle && file.handle.kind === 'file') return false;
         if (file.fsEntry && file.fsEntry.kind === 'file') return false;
         return true;
@@ -251,8 +389,17 @@ const monacoEditorProvider: EditorProvider = {
         return ext === 'md' || ext === 'markdown';
       },
       onClick: (file) => {
-        const { setEditorMode } = useWorkspaceStore();
-        setEditorMode(file.path, 'milkdown');
+        file.editorMode = 'milkdown';
+      },
+    },
+    {
+      id: 'switch-to-csv-table',
+      icon: 'table_chart',
+      title: '切换到 CSV 表格编辑器',
+      order: 200,
+      visible: (file) => /\.(?:csv|tsv)$/i.test(file.name),
+      onClick: (file) => {
+        file.editorMode = 'csv-table';
       },
     },
   ],
@@ -279,8 +426,11 @@ const pdfViewerProvider: EditorProvider = {
  * 注册所有编辑器提供器
  */
 export function registerEditors() {
+  registerMonacoJsonLanguages();
   editorRegistry.register(settingsEditorProvider);
+  editorRegistry.register(monacoDiffEditorProvider);
   editorRegistry.register(imageEditorProvider);
+  editorRegistry.register(csvEditorProvider);
   editorRegistry.register(milkdownEditorProvider);
   editorRegistry.register(pdfViewerProvider);
   editorRegistry.register(monacoEditorProvider);
@@ -289,4 +439,5 @@ export function registerEditors() {
 // Quasar boot 文件导出
 export default boot(() => {
   registerEditors();
+  registerEditorTitleDefaults();
 });

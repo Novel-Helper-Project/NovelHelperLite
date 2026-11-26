@@ -242,11 +242,9 @@ export async function list(dir: FsEntry): Promise<FsEntry[]> {
   const directory: CapDirectory = dir.capDirectory ?? Directory.Documents;
 
   try {
-    console.log(`尝试读取目录: ${base}, 目录类型: ${directory}`);
 
     // 处理 content:// URI 格式的路径
     const { files } = await Filesystem.readdir({ path: base, directory });
-    console.log(`读取到 ${files.length} 个文件/目录`);
 
     const items: FsEntry[] = [];
     const list = files as Array<string | FileInfo>;
@@ -276,7 +274,6 @@ export async function list(dir: FsEntry): Promise<FsEntry[]> {
     items.sort((a, b) =>
       a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'directory' ? -1 : 1,
     );
-    console.log(`成功处理 ${items.length} 个文件/目录`);
     return items;
   } catch (error) {
     console.error(`读取目录失败: ${base}`, error);
@@ -287,7 +284,9 @@ export async function list(dir: FsEntry): Promise<FsEntry[]> {
     });
 
     // 对于 content URI 错误，提供更友好的错误信息
-    throw new Error(`无法读取目录内容: ${rawPath || 'root'}`);
+    throw Object.assign(new Error(`无法读取目录内容: ${rawPath || 'root'}`, { cause: error }), {
+      code: (error as { code?: string })?.code,
+    });
   }
 }
 
@@ -335,11 +334,11 @@ export async function writeText(
   return { kind: 'file', name, path: filePath, capDirectory: directory };
 }
 
-export async function mkdir(targetDir: FsEntry, name: string): Promise<FsEntry> {
+export async function mkdir(targetDir: FsEntry, name: string, options?: { exclusive?: boolean }): Promise<FsEntry> {
   const base = targetDir.path ?? '';
   const directory = targetDir.capDirectory ?? Directory.Documents;
   const dirPath = joinPath(base, name);
-  await Filesystem.mkdir({ path: dirPath, directory, recursive: true });
+  await Filesystem.mkdir({ path: dirPath, directory, recursive: !options?.exclusive });
   return { kind: 'directory', name, path: dirPath, capDirectory: directory };
 }
 
@@ -351,6 +350,17 @@ export async function remove(entry: FsEntry): Promise<void> {
   } else {
     await Filesystem.deleteFile({ path, directory: dir });
   }
+}
+
+export async function writeBinary(targetDir: FsEntry, name: string, content: Uint8Array): Promise<FsEntry> {
+  const directory = targetDir.capDirectory ?? Directory.Documents;
+  const filePath = joinPath(targetDir.path ?? '', name);
+  let binary = '';
+  for (let offset = 0; offset < content.length; offset += 8192) {
+    binary += String.fromCharCode(...content.subarray(offset, offset + 8192));
+  }
+  await Filesystem.writeFile({ path: filePath, directory, data: btoa(binary), recursive: true });
+  return { kind: 'file', name, path: filePath, capDirectory: directory };
 }
 
 export async function copy(

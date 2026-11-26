@@ -1,5 +1,6 @@
 import type { StorageInterface } from './interface';
 import { LocalStorageAdapter } from './localStorage';
+import { IndexedDbStorageAdapter } from './indexedDb';
 import { CapacitorPreferencesAdapter } from './capacitorPreferences';
 import { getPlatform } from '../filesystem/platform';
 
@@ -29,6 +30,10 @@ export class StorageService {
       console.log('🔧 Storage: Using Capacitor Preferences adapter');
       return new CapacitorPreferencesAdapter();
     }
+    if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+      console.log('🔧 Storage: Using IndexedDB async adapter');
+      return new IndexedDbStorageAdapter();
+    }
     if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
       console.log('🔧 Storage: Using LocalStorage adapter');
       return new LocalStorageAdapter();
@@ -50,4 +55,4 @@ export const storage = StorageService.getInstance();
 
 // 导出类型和实现类，供需要时使用
 export type { StorageInterface };
-export { LocalStorageAdapter, CapacitorPreferencesAdapter };
+export { IndexedDbStorageAdapter, LocalStorageAdapter, CapacitorPreferencesAdapter };

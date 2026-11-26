@@ -50,11 +50,17 @@ class UnifiedFilesystem implements FilesystemInterface {
     if (p === 'node') return NodeAdapter.writeText(targetDir, name, content);
     return CapAdapter.writeText(targetDir, name, content);
   }
-  async mkdir(targetDir: FsEntry, name: string): Promise<FsEntry> {
+  async mkdir(targetDir: FsEntry, name: string, options?: { exclusive?: boolean }): Promise<FsEntry> {
     const p = this.getPlatform();
-    if (p === 'web') return WebAdapter.mkdir(targetDir, name);
-    if (p === 'node') return NodeAdapter.mkdir(targetDir, name);
-    return CapAdapter.mkdir(targetDir, name);
+    if (p === 'web') return WebAdapter.mkdir(targetDir, name, options);
+    if (p === 'node') return NodeAdapter.mkdir(targetDir, name, options);
+    return CapAdapter.mkdir(targetDir, name, options);
+  }
+  async writeBinary(targetDir: FsEntry, name: string, content: Uint8Array): Promise<FsEntry> {
+    const p = this.getPlatform();
+    if (p === 'web') return WebAdapter.writeBinary(targetDir, name, content);
+    if (p === 'node') return NodeAdapter.writeBinary(targetDir, name, content);
+    return CapAdapter.writeBinary(targetDir, name, content);
   }
   async remove(entry: FsEntry, parent?: FsEntry): Promise<void> {
     const p = this.getPlatform();
@@ -124,7 +130,8 @@ const Fs = {
   getBlob: (entry: FsEntry) => filesystem.getBlob(entry),
   writeText: (targetDir: FsEntry, name: string, content: string) =>
     filesystem.writeText(targetDir, name, content),
-  mkdir: (targetDir: FsEntry, name: string) => filesystem.mkdir(targetDir, name),
+  mkdir: (targetDir: FsEntry, name: string, options?: { exclusive?: boolean }) => filesystem.mkdir(targetDir, name, options),
+  writeBinary: (targetDir: FsEntry, name: string, content: Uint8Array) => filesystem.writeBinary(targetDir, name, content),
   remove: (entry: FsEntry, parent?: FsEntry) => filesystem.remove(entry, parent),
   copy: (entry: FsEntry, targetDir: FsEntry, options?: { newName?: string }) =>
     filesystem.copy(entry, targetDir, options),

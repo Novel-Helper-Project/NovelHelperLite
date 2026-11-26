@@ -3,6 +3,7 @@ import type { FsEntry, FsPlatform } from './types';
 
 export type FsStat = {
   kind: 'file' | 'directory';
+  symbolicLink?: boolean;
   size?: number;
   modified?: number;
 };
@@ -16,7 +17,8 @@ export interface FilesystemInterface {
   readText(entry: FsEntry): Promise<string>;
   getBlob(entry: FsEntry): Promise<Blob>;
   writeText(targetDir: FsEntry, name: string, content: string): Promise<FsEntry>;
-  mkdir(targetDir: FsEntry, name: string): Promise<FsEntry>;
+  writeBinary(targetDir: FsEntry, name: string, content: Uint8Array): Promise<FsEntry>;
+  mkdir(targetDir: FsEntry, name: string, options?: { exclusive?: boolean }): Promise<FsEntry>;
   remove(entry: FsEntry, parent?: FsEntry): Promise<void>;
   copy(entry: FsEntry, targetDir: FsEntry, options?: { newName?: string }): Promise<FsEntry>;
   move(

@@ -9,10 +9,12 @@ export type FsEntry = {
   path?: string;
   webHandle?: FileSystemFileHandle | FileSystemDirectoryHandle;
   capDirectory?: CapDirectory;
+  symbolicLink?: boolean;
 };
 
 export type FsStat = {
   kind: FsEntryKind;
+  symbolicLink?: boolean;
   size?: number;
   modified?: number;
 };

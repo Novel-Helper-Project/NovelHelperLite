@@ -1,4 +1,9 @@
 import { defineStore } from 'pinia';
+import {
+  applyCodeColorTheme,
+  isDarkColorThemeKind,
+  resolveThemeForSelection,
+} from 'src/services/codeThemeService';
 
 interface SettingsState {
   // 图片查看器设置
@@ -9,6 +14,7 @@ interface SettingsState {
   // 主题设置
   theme: {
     mode: 'light' | 'dark' | 'auto';
+    colorTheme: string;
   };
 
   // 编辑器设置
@@ -40,6 +46,7 @@ export const useSettingsStore = defineStore('settings', {
     },
     theme: {
       mode: 'auto',
+      colorTheme: 'auto',
     },
     editor: {
       fontSize: 14,
@@ -64,10 +71,19 @@ export const useSettingsStore = defineStore('settings', {
 
     // 主题相关
     isDarkMode: (state) => {
-      if (state.theme.mode === 'dark') return true;
-      if (state.theme.mode === 'light') return false;
-      // auto 模式：检查系统偏好
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const prefersDark =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-color-scheme: dark)').matches
+          : true;
+      const resolved = resolveThemeForSelection(state.theme.colorTheme, state.theme.mode, prefersDark);
+      return isDarkColorThemeKind(resolved.kind);
+    },
+    activeColorThemeId: (state) => {
+      const prefersDark =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-color-scheme: dark)').matches
+          : true;
+      return resolveThemeForSelection(state.theme.colorTheme, state.theme.mode, prefersDark).id;
     },
   },
 
@@ -81,20 +97,34 @@ export const useSettingsStore = defineStore('settings', {
     // 更新主题设置
     setThemeMode(mode: 'light' | 'dark' | 'auto') {
       this.theme.mode = mode;
+      this.theme.colorTheme =
+        mode === 'dark' ? 'Default Dark Modern' : mode === 'light' ? 'Default Light Modern' : 'auto';
       this.applyTheme();
       this.saveToStorage();
     },
 
-    // 应用主题到 DOM
+    // 选择指定 VS Code 颜色主题
+    setColorTheme(themeId: string) {
+      this.theme.colorTheme = themeId;
+      if (themeId === 'auto') {
+        this.theme.mode = 'auto';
+      } else {
+        const resolved = resolveThemeForSelection(themeId, this.theme.mode, true);
+        this.theme.mode = isDarkColorThemeKind(resolved.kind) ? 'dark' : 'light';
+      }
+      this.applyTheme();
+      this.saveToStorage();
+    },
+
+    // 应用主题到 DOM 与 Monaco
     applyTheme() {
-      const isDark = this.isDarkMode;
-      const bodyClasses = document.body.classList;
-
-      // 移除所有主题类
-      bodyClasses.remove('theme-light', 'theme-dark');
-
-      // 添加当前主题类
-      bodyClasses.add(isDark ? 'theme-dark' : 'theme-light');
+      const prefersDark =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-color-scheme: dark)').matches
+          : true;
+      const resolved = resolveThemeForSelection(this.theme.colorTheme, this.theme.mode, prefersDark);
+      applyCodeColorTheme(resolved);
+      const isDark = isDarkColorThemeKind(resolved.kind);
 
       // 设置 Quasar 的暗色模式
       void import('quasar').then(({ Dark }) => {

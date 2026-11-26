@@ -1,7 +1,9 @@
 import { storage } from './storage';
 import type { ImageViewState, EditorViewState } from 'src/types/editorState';
+import type { EditorLayoutNode } from './editorGroupLayout';
 
-export type EditorMode = 'monaco' | 'milkdown';
+/** Registered editor viewType, stored on each tab. */
+export type EditorMode = string;
 
 export interface PersistedOpenFile {
   path: string;
@@ -19,6 +21,22 @@ export interface PersistedOpenFile {
 }
 
 export interface PersistedWorkspaceState {
+  editorGroups?: {
+    root: EditorLayoutNode;
+    activeGroupId: string;
+    groups: {
+      id: string;
+      locked?: boolean;
+      activePath: string | null;
+      tabs: {
+        path: string;
+        viewState?: EditorViewState;
+        imageState?: ImageViewState;
+        editorMode?: EditorMode;
+        activeEditorId?: string;
+      }[];
+    }[];
+  };
   openFiles: PersistedOpenFile[];
   currentFilePath?: string | null;
   sidebarPanelVisible?: boolean;
