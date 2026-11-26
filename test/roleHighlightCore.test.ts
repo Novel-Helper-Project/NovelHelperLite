@@ -27,15 +27,15 @@ describe('Code role highlight compatibility', () => {
       { name: '博丽灵梦', type: '角色', priority: 2, wordSegmentFilter: false },
       { name: '博丽', type: '角色', priority: 1, wordSegmentFilter: false },
     ];
-    expect(resolveRoleHighlightSegments('博丽灵梦', roles).map((item) => [item.start, item.end, item.foreground?.name])).toEqual([[0, 2, '博丽'], [2, 4, '博丽灵梦']]);
+    expect(resolveRoleHighlightSegments('博丽灵梦', roles).map((item) => [item.start, item.end, item.foreground?.name])).toEqual([[0, 2, '博丽'], [2, 4, '灵梦']]);
   });
 
   it('resolves foreground and background independently', () => {
     const roles: Role[] = [
-      { name: '博丽灵梦', type: '主角', priority: 2, wordSegmentFilter: false },
+      { name: '博丽灵梦', type: '主角', priority: 2, backgroundColor: '#eee', wordSegmentFilter: false },
       { name: '灵梦', type: '敏感词', priority: 1, backgroundColor: '#f00', wordSegmentFilter: false },
     ];
-    expect(resolveRoleHighlightSegments('博丽灵梦', roles).map((item) => [item.start, item.end, item.foreground?.name, item.background?.name])).toEqual([[0, 2, '博丽灵梦', undefined], [2, 4, '灵梦', '灵梦']]);
+    expect(resolveRoleHighlightSegments('博丽灵梦', roles).map((item) => [item.start, item.end, item.foreground?.name, item.background?.name])).toEqual([[0, 2, undefined, '博丽灵梦'], [2, 4, '灵梦', '灵梦']]);
   });
 
   it('keeps role source metadata out of matching decisions', () => {

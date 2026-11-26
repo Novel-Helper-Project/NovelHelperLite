@@ -38,9 +38,9 @@ describe('Code role resource compatibility', () => {
     const roles = mergeAndResolveRoles([
       { name: '基础', type: '角色', uuid: 'same', color: '#fff', custom: 1 },
       { name: '别称', type: '角色', uuid: 'same', aliases: ['另一个'] },
-      { name: '子代', type: '角色', extends: 'same', description: '自己的描述' },
+      { name: '子代', type: '角色', extends: { uuid: 'same' }, description: '自己的描述' },
     ]);
-    expect(roles[0]).toMatchObject({ name: '基础', aliases: ['另一个', '别称'], custom: 1 });
+    expect(roles[0]).toMatchObject({ name: '基础', aliases: ['另一个'], custom: 1 });
     expect(roles[1]).toMatchObject({ name: '子代', color: '#fff', description: '自己的描述', custom: 1 });
   });
 });

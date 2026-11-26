@@ -108,7 +108,8 @@ cast, 人物表
 
   it('updates ignore lines without dropping existing rules', () => {
     const enabled = setIgnoreLine('dist/\n.history/\n', '.history/', true);
-    expect(enabled).toBe('dist/\n\n.history/\n');
+    expect(enabled).toBe('dist/\n.history/\n');
+    expect(setIgnoreLine(enabled, '.history/', true)).toBe(enabled);
     expect(setIgnoreLine(enabled, '.history/', false)).toBe('dist/\n');
   });
 
@@ -125,7 +126,7 @@ cast, 人物表
     expect(memory.nodes.has(`fixture-book/${DEFAULT_LIBRARY_TARGETS.rolesFile}`)).toBe(true);
     expect(memory.nodes.get('fixture-book/.gitignore')).toEqual({
       kind: 'file',
-      content: '\nnovel-helper/.anh-fsdb/\n\n.history/\n',
+      content: 'novel-helper/.anh-fsdb/\n.history/\n',
     });
     expect((await getCodeProjectStatus(root)).initialized).toBe(true);
   });

@@ -24,7 +24,12 @@ describe('Code dashboard compatibility', () => {
     });
     expect(tasks).toHaveLength(2);
     expect(tasks[0]).toMatchObject({ id: 'g', group: '写作', priority: 'medium' });
-    expect(tasks[1]).toMatchObject({ id: 'd', group: '日常', progress: 100, description: '手机便签' });
+    expect(tasks[1]).toMatchObject({
+      id: 'd',
+      group: '日常',
+      progress: 100,
+      description: '手机便签',
+    });
   });
 
   it('uses the same plan filename sanitation and template layout as Code', () => {
@@ -41,7 +46,9 @@ describe('Code dashboard compatibility', () => {
         year: 2027,
         title: '完成长篇',
         future: true,
-        goals: [{ id: 'goal', title: '第一卷', quarter: 'Q2', status: 'done', progress: 120, extra: 1 }],
+        goals: [
+          { id: 'goal', title: '第一卷', quarter: 'Q2', status: 'done', progress: 120, extra: 1 },
+        ],
       },
       2026,
     );
@@ -60,5 +67,17 @@ describe('Code dashboard compatibility', () => {
     });
     expect(task.custom).toBe('kept');
     expect(task.subtasks[0]?.customSubtask).toBe(2);
+  });
+
+  it('keeps explicitly empty goals and stored progress instead of restoring example data', () => {
+    const fallback = normalizeYearPlan({ goals: [{ title: '示例目标', status: 'todo' }] }, 2026);
+    expect(
+      normalizeYearPlan({ goals: [], progress: 0.17, extra: { enabled: true } }, 2026, fallback),
+    ).toMatchObject({ goals: [], progress: 0.17, totalGoals: 0, extra: { enabled: true } });
+    expect(normalizeYearPlan({ goals: [{ progress: 20 }, { progress: 60 }] }, 2026).progress).toBe(
+      0.4,
+    );
+    expect(parseDashboardTasks('[]', { tasks: [{ title: '旧任务' }] })).toEqual([]);
+    expect(() => parseDashboardTasks('{}')).toThrow('数组');
   });
 });

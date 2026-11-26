@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeCompletionPopupLayout,
+  computeVisibleViewportMetrics,
+} from '../src/utils/mobileViewport';
+import { MILKDOWN_THEMES } from '../src/services/milkdownAppearance';
+import { buildCssVariables, BUILTIN_COLOR_THEMES } from '../src/services/codeThemeService';
+
+describe('mobileViewport & IME completion layout', () => {
+  it('computes visible area above keyboard in VirtualKeyboard overlay mode', () => {
+    const metrics = computeVisibleViewportMetrics({
+      innerWidth: 390,
+      innerHeight: 844,
+      visualWidth: 390,
+      visualHeight: 844,
+      visualOffsetTop: 0,
+      virtualKeyboardHeight: 310,
+      isTouchDevice: true,
+    });
+    expect(metrics.keyboardVisible).toBe(true);
+    expect(metrics.keyboardHeight).toBe(310);
+    expect(metrics.viewportHeight).toBe(534);
+    expect(metrics.visibleBottom).toBe(534);
+    expect(metrics.useMobileCompletionDock).toBe(true);
+
+    const layout = computeCompletionPopupLayout({
+      anchorX: 180,
+      anchorTop: 480,
+      anchorBottom: 504,
+      hasDoc: true,
+      innerHeight: 844,
+      metrics,
+    });
+    expect(layout.mode).toBe('mobile-dock');
+    // Anchored 6px directly above the 310px soft keyboard.
+    expect(layout.style.bottom).toBe('316px');
+    expect(layout.style.left).toBe('8px');
+    expect(layout.style.right).toBe('8px');
+  });
+
+  it('computes visible area in iOS/Android VisualViewport resize mode without false URL-bar trigger', () => {
+    const urlBarOnly = computeVisibleViewportMetrics({
+      innerWidth: 390,
+      innerHeight: 844,
+      visualWidth: 390,
+      visualHeight: 780,
+      visualOffsetTop: 0,
+      isTouchDevice: true,
+    });
+    expect(urlBarOnly.keyboardVisible).toBe(false);
+    expect(urlBarOnly.keyboardHeight).toBe(0);
+
+    const withKeyboard = computeVisibleViewportMetrics({
+      innerWidth: 390,
+      innerHeight: 844,
+      visualWidth: 390,
+      visualHeight: 500,
+      visualOffsetTop: 20,
+      isTouchDevice: true,
+    });
+    expect(withKeyboard.keyboardVisible).toBe(true);
+    expect(withKeyboard.keyboardHeight).toBe(324);
+    expect(withKeyboard.visibleBottom).toBe(520);
+    expect(withKeyboard.useMobileCompletionDock).toBe(true);
+
+    const layout = computeCompletionPopupLayout({
+      anchorX: 100,
+      anchorTop: 440,
+      anchorBottom: 460,
+      hasDoc: false,
+      innerHeight: 844,
+      metrics: withKeyboard,
+    });
+    expect(layout.mode).toBe('mobile-dock');
+    expect(layout.style.bottom).toBe('330px');
+  });
+
+  it('detects Capacitor Android adjustResize keyboard via orientation baseline height', () => {
+    const metrics = computeVisibleViewportMetrics({
+      innerWidth: 390,
+      innerHeight: 520,
+      baselineHeight: 844,
+      visualWidth: 390,
+      visualHeight: 520,
+      visualOffsetTop: 0,
+      isTouchDevice: true,
+    });
+    expect(metrics.keyboardVisible).toBe(true);
+    expect(metrics.keyboardHeight).toBe(324);
+    expect(metrics.viewportHeight).toBe(520);
+    expect(metrics.useMobileCompletionDock).toBe(true);
+  });
+
+  it('uses floating layout on desktop and flips upward when near bottom edge', () => {
+    const metrics = computeVisibleViewportMetrics({
+      innerWidth: 1280,
+      innerHeight: 800,
+      isTouchDevice: false,
+    });
+    expect(metrics.useMobileCompletionDock).toBe(false);
+    const bottomLayout = computeCompletionPopupLayout({
+      anchorX: 1100,
+      anchorTop: 720,
+      anchorBottom: 742,
+      hasDoc: true,
+      innerHeight: 800,
+      metrics,
+    });
+    expect(bottomLayout.mode).toBe('floating');
+    expect(bottomLayout.flipUp).toBe(true);
+    expect(Number.parseInt(bottomLayout.style.left!, 10)).toBeLessThanOrEqual(1280 - 620 - 8);
+  });
+});
+
+describe('Milkdown & workbench theme contrast tokens', () => {
+  it('defines explicit caret, icon, selection, and widget tokens for every Milkdown theme', () => {
+    for (const theme of MILKDOWN_THEMES) {
+      expect(theme.vars['--md-caret'], `${theme.id} --md-caret`).toBeTruthy();
+      expect(theme.vars['--md-icon'], `${theme.id} --md-icon`).toBeTruthy();
+      expect(theme.vars['--md-selection-bg'], `${theme.id} --md-selection-bg`).toBeTruthy();
+      expect(theme.vars['--md-widget-bg'], `${theme.id} --md-widget-bg`).toBeTruthy();
+      expect(theme.vars['--md-widget-border'], `${theme.id} --md-widget-border`).toBeTruthy();
+    }
+  });
+
+  it('derives editorCursor and suggest/hover widget tokens for every builtin workbench theme', () => {
+    for (const theme of BUILTIN_COLOR_THEMES) {
+      const vars = buildCssVariables(theme);
+      expect(vars['--vscode-editorCursor-foreground'], theme.id).toBeTruthy();
+      expect(vars['--vscode-editorSuggestWidget-background'], theme.id).toBeTruthy();
+      expect(vars['--vscode-editorSuggestWidget-foreground'], theme.id).toBeTruthy();
+      expect(vars['--vscode-editorHoverWidget-background'], theme.id).toBeTruthy();
+      expect(vars['--vscode-editor-selectionBackground'], theme.id).toBeTruthy();
+    }
+  });
+});
