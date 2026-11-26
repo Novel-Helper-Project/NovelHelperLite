@@ -1,6 +1,6 @@
 // Theme System - Dark Mode (default)
 :root,
-.theme-dark {
+body.theme-dark {
   --vscode-activity-bg: #20252c;
   --vscode-sidebar-bg: #1b1f26;
   --vscode-main-bg: #0f1216;
@@ -31,11 +31,28 @@
   --vscode-button-hoverBackground: #339af0;
   --vscode-button-border: #4dabf7;
   --vscode-button-secondaryBackground: #20252c;
+  --vscode-button-secondaryForeground: #dfe3ea;
   --vscode-button-secondaryBorder: #2c333d;
   --vscode-button-secondaryHoverBackground: #2c333d;
 
-  // Slider colors
+  // Panel, tab, list & status bar colors
+  --vscode-panel-background: #161a20;
+  --vscode-panel-border: #2c333d;
+  --vscode-statusBar-background: #1b2a3b;
+  --vscode-statusBar-foreground: #dfe3ea;
+  --vscode-statusBarItem-hoverBackground: rgba(255, 255, 255, 0.12);
+  --vscode-list-hoverBackground: rgba(255, 255, 255, 0.06);
+  --vscode-list-activeSelectionBackground: rgba(77, 171, 247, 0.18);
+  --vscode-list-activeSelectionForeground: #f1f5f9;
+  --vscode-tab-activeBackground: #0f1216;
+  --vscode-tab-inactiveBackground: #181c23;
+  --vscode-tab-hoverBackground: #222832;
+
+  // Slider & scrollbar colors
   --vscode-slider-background: #2c333d;
+  --vscode-scrollbarSlider-background: rgba(154, 166, 180, 0.28);
+  --vscode-scrollbarSlider-hoverBackground: rgba(154, 166, 180, 0.45);
+  --vscode-scrollbarSlider-activeBackground: rgba(154, 166, 180, 0.58);
 
   // Description colors
   --vscode-descriptionForeground: #9aa6b4;
@@ -51,7 +68,7 @@
 }
 
 // Theme System - Light Mode
-.theme-light {
+body.theme-light {
   --vscode-activity-bg: #e8eaed;
   --vscode-sidebar-bg: #f3f4f6;
   --vscode-main-bg: #ffffff;
@@ -82,11 +99,28 @@
   --vscode-button-hoverBackground: #1d4ed8;
   --vscode-button-border: #2563eb;
   --vscode-button-secondaryBackground: #e8eaed;
+  --vscode-button-secondaryForeground: #1f2937;
   --vscode-button-secondaryBorder: #d1d5db;
   --vscode-button-secondaryHoverBackground: #d1d5db;
 
-  // Slider colors
+  // Panel, tab, list & status bar colors
+  --vscode-panel-background: #f3f4f6;
+  --vscode-panel-border: #d1d5db;
+  --vscode-statusBar-background: #2563eb;
+  --vscode-statusBar-foreground: #ffffff;
+  --vscode-statusBarItem-hoverBackground: rgba(255, 255, 255, 0.16);
+  --vscode-list-hoverBackground: rgba(37, 99, 235, 0.07);
+  --vscode-list-activeSelectionBackground: rgba(37, 99, 235, 0.14);
+  --vscode-list-activeSelectionForeground: #111827;
+  --vscode-tab-activeBackground: #ffffff;
+  --vscode-tab-inactiveBackground: #eceef1;
+  --vscode-tab-hoverBackground: #e2e5ea;
+
+  // Slider & scrollbar colors
   --vscode-slider-background: #e8eaed;
+  --vscode-scrollbarSlider-background: rgba(100, 100, 100, 0.24);
+  --vscode-scrollbarSlider-hoverBackground: rgba(100, 100, 100, 0.42);
+  --vscode-scrollbarSlider-activeBackground: rgba(100, 100, 100, 0.56);
 
   // Description colors
   --vscode-descriptionForeground: #6b7280;
@@ -100,6 +134,39 @@ body {
   padding: 0;
   height: 100%;
   width: 100%;
+  overflow: hidden;
+}
+
+/* 全局主题自适应细滚动条（避免侧边栏扩展树、面板等出现原生白色粗滚动条） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.3)) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.3));
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(128, 128, 128, 0.48));
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: var(--vscode-scrollbarSlider-activeBackground, rgba(128, 128, 128, 0.6));
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* 移动端虚拟键盘相关适配 */
@@ -239,6 +306,18 @@ body {
   color: var(--vscode-text);
 }
 
+.q-menu {
+  background: var(--vscode-sidebar-bg);
+  color: var(--vscode-text);
+  border: 1px solid var(--vscode-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.theme-light .q-menu {
+  background: var(--vscode-main-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
 /* Theme-aware utility classes */
 .text-white {
   color: var(--vscode-text) !important;
@@ -282,10 +361,11 @@ html {
   padding-right: var(--safe-area-inset-right);
 }
 
-.app-header {
-  background: #1f242c;
+.app-header,
+.q-header.app-header {
+  background: var(--vscode-titleBar-activeBackground, var(--vscode-activity-bg)) !important;
   border-bottom: 1px solid var(--vscode-border);
-  color: var(--vscode-text);
+  color: var(--vscode-titleBar-activeForeground, var(--vscode-text)) !important;
 
   .header-meta {
     font-size: 12px;
@@ -293,25 +373,30 @@ html {
   }
 }
 
-.theme-light .app-header {
-  background: #f3f4f6;
-  color: #1f2937;
+.theme-light .app-header,
+.theme-light .q-header.app-header {
+  background: var(--vscode-titleBar-activeBackground, var(--vscode-activity-bg)) !important;
+  color: var(--vscode-titleBar-activeForeground, var(--vscode-text)) !important;
 }
 
 .workspace-shell {
   display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
   height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
   background: var(--vscode-main-bg);
-  padding: 0;
 }
 
 .workspace-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   background: var(--vscode-main-bg);
   color: var(--vscode-text);
-  overflow: auto;
-  padding: 0px;
+  overflow: hidden;
+  padding: 0;
 
   /* 移动端：键盘弹出时，为主内容区预留空间 */
   @media (hover: none) and (pointer: coarse) {
@@ -322,8 +407,8 @@ html {
 
 /* 统一的滚动条样式 */
 .workspace-main::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 .workspace-main::-webkit-scrollbar-track {
@@ -331,14 +416,12 @@ html {
 }
 
 .workspace-main::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.3));
+  border-radius: 999px;
 }
 
 .workspace-main::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(128, 128, 128, 0.48));
 }
 
 .workspace-main::-webkit-scrollbar-corner {
@@ -348,59 +431,81 @@ html {
 .vscode-shell {
   display: flex;
   flex: 0 0 auto;
-  min-width: 56px;
+  min-width: 48px;
+  height: 100%;
   background: var(--vscode-sidebar-bg);
   border-right: 1px solid var(--vscode-border);
 }
 
 .activity-bar {
-  width: 56px;
+  width: 48px;
+  flex-shrink: 0;
   background: var(--vscode-activity-bg);
   border-right: 1px solid var(--vscode-border);
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 8px 0;
-  gap: 4px;
+  padding: 6px 0 0;
+  gap: 2px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.activity-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .activity-btn {
-  width: 44px;
-  height: 44px;
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
   border: none;
   background: transparent;
   color: var(--vscode-muted);
   cursor: pointer;
-  border-radius: 8px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
   transition:
-    background 0.2s ease,
-    color 0.2s ease;
+    background 0.15s ease,
+    color 0.15s ease;
 
   .material-icons {
-    font-size: 22px;
+    font-size: 20px;
   }
 
   &:hover {
     color: var(--vscode-text);
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--vscode-list-hoverBackground);
   }
 
   &.is-active {
-    background: #2d3440;
+    background: var(--vscode-list-activeSelectionBackground);
     color: var(--vscode-accent);
+
+    &::before {
+      content: '';
+      position: absolute;
+      left: -4px;
+      top: 8px;
+      bottom: 8px;
+      width: 2px;
+      border-radius: 2px;
+      background: var(--vscode-accent);
+    }
   }
 }
 
 .theme-light .activity-btn {
   &:hover {
-    background: rgba(0, 0, 0, 0.05);
+    background: var(--vscode-list-hoverBackground);
   }
 
   &.is-active {
-    background: #d1d5db;
+    background: var(--vscode-list-activeSelectionBackground);
   }
 }
 
@@ -415,7 +520,8 @@ html {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 38px;
+  flex-shrink: 0;
+  height: 36px;
   padding: 0 14px;
   border-bottom: 1px solid var(--vscode-border);
   font-size: 12px;
@@ -444,7 +550,7 @@ html {
   justify-content: center;
   gap: 8px;
   color: var(--vscode-muted);
-  background: linear-gradient(145deg, #1a1f26 0%, #13171c 100%);
+  background: var(--vscode-panel-background, var(--vscode-sidebar-bg));
 
   .placeholder-title {
     font-size: 14px;
@@ -459,7 +565,7 @@ html {
 }
 
 .theme-light .panel-placeholder {
-  background: linear-gradient(145deg, #f9fafb 0%, #f3f4f6 100%);
+  background: var(--vscode-panel-background, var(--vscode-sidebar-bg));
 }
 
 .vscode-explorer {
@@ -521,8 +627,8 @@ html {
 
 /* 文件浏览器滚动条样式 */
 .explorer-scroll::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 .explorer-scroll::-webkit-scrollbar-track {
@@ -530,14 +636,12 @@ html {
 }
 
 .explorer-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.3));
+  border-radius: 999px;
 }
 
 .explorer-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: var(--vscode-scrollbarSlider-hoverBackground, rgba(128, 128, 128, 0.48));
 }
 
 .explorer-scroll::-webkit-scrollbar-corner {
@@ -554,16 +658,16 @@ html {
 }
 
 .vscode-tree .n-tree-node-content:hover {
-  background: #252c35;
+  background: var(--vscode-list-hoverBackground);
 }
 
 .vscode-tree .n-tree-node--selected .n-tree-node-content {
-  background: #2d3440;
-  color: var(--vscode-text);
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
 }
 
 .vscode-tree .tree-icon {
   font-size: 16px;
   margin-right: 8px;
-  color: #c3cbd8;
+  color: var(--vscode-muted);
 }
