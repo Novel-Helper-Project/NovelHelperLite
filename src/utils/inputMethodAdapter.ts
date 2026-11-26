@@ -225,12 +225,24 @@ export function preventIOSKeyboardBounce(): (() => void) | undefined {
   if (!isIOSDevice()) return undefined;
 
   const preventBounce = (e: TouchEvent) => {
-    // 允许在可编辑元素上操作
-    const target = e.target as HTMLElement;
-    const isEditableElement = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
+    // 允许所有弹窗、菜单和可滚动容器内部正常触摸滚动
+    if (target.closest('.q-dialog, .q-menu, .scroll, .quick-items, .ProseMirror')) return;
+    let cur: HTMLElement | null = target;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const style = window.getComputedStyle(cur);
+      if (
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        cur.scrollHeight > cur.clientHeight
+      ) {
+        return;
+      }
+      cur = cur.parentElement;
+    }
 
-    if (!isEditableElement && e.touches.length > 0) {
-      // 在非编辑元素上禁用默认行为，防止页面反弹
+    if (e.touches.length > 0) {
       const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
       if (scrollTop === 0 && e.touches[0]!.clientY > 20) {
         e.preventDefault();

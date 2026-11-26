@@ -18,7 +18,7 @@
 
     <q-tab-panels v-model="activeTab" animated class="editor-page-panels">
       <q-tab-panel name="editor" class="q-pa-none editor-tab-panel">
-        <MonacoEditorPane />
+        <EditorWorkbench />
       </q-tab-panel>
 
       <q-tab-panel name="settings" class="q-pa-none editor-tab-panel">
@@ -30,7 +30,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue';
-import MonacoEditorPane from 'components/MonacoEditorPane.vue';
+import EditorWorkbench from 'components/EditorWorkbench.vue';
 import SettingsComponent from 'components/SettingsComponent.vue';
 
 const activeTab = ref('editor');
@@ -85,11 +85,5 @@ onUnmounted(() => {
   flex-direction: column;
   min-height: 0;
   box-sizing: border-box;
-
-  /* 移动端：键盘弹出时，为内容区预留空间 */
-  @media (hover: none) and (pointer: coarse) {
-    padding-bottom: var(--keyboard-inset-height);
-    transition: padding-bottom 0.2s ease-out;
-  }
 }
 </style>

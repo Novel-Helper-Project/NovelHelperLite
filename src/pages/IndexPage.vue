@@ -1,11 +1,11 @@
 <template>
   <q-page class="column no-wrap editor-page">
-    <MonacoEditorPane />
+    <EditorWorkbench />
   </q-page>
 </template>
 
 <script setup lang="ts">
-import MonacoEditorPane from 'components/MonacoEditorPane.vue';
+import EditorWorkbench from 'components/EditorWorkbench.vue';
 </script>
 
 <style scoped>

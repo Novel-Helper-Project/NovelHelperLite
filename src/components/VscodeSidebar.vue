@@ -1,18 +1,20 @@
 <template>
-  <div class="vscode-shell" :style="shellStyle">
-    <nav class="activity-bar">
+  <div ref="shellRef" class="vscode-shell" :style="shellStyle">
+    <nav class="activity-bar" aria-label="活动栏">
       <!-- 标签按钮 -->
       <button
         v-for="tab in tabs"
         :key="tab.key"
         class="activity-btn"
-        :class="{ 'is-active': tab.key === activeTab }"
+        :class="{ 'is-active': tab.key === activeTab && sidebarPanelVisible }"
         type="button"
-        :title="tab.label"
-        :aria-label="tab.label"
+        :title="tab.badge ? `${tab.label} (${tab.badge})` : tab.label"
+        :aria-label="tab.badge ? `${tab.label} (${tab.badge})` : tab.label"
         @click="handleTabClick(tab.key)"
       >
-        <span class="material-icons">{{ tab.icon }}</span>
+        <CodeContributionIcon v-if="tab.contributedIcon" :icon="tab.contributedIcon" />
+        <span v-else class="material-icons">{{ tab.icon }}</span>
+        <span v-if="tab.badge" class="activity-badge">{{ tab.badge > 99 ? '99+' : tab.badge }}</span>
       </button>
 
       <!-- 底部按钮组 -->
@@ -31,25 +33,53 @@
         </button>
 
         <!-- 设置按钮 -->
-        <button class="activity-btn settings-btn" type="button" title="设置" aria-label="设置" @click="openSettings">
+        <button
+          class="activity-btn settings-btn"
+          type="button"
+          title="设置"
+          aria-label="设置"
+          @click="openSettings"
+        >
           <span class="material-icons">settings</span>
         </button>
       </div>
     </nav>
 
-    <section v-show="sidebarPanelVisible" class="sidebar-panel" :style="panelStyle">
+    <section
+      v-show="sidebarPanelVisible"
+      class="sidebar-panel"
+      :class="{ 'is-resizing': isResizing }"
+      :style="panelStyle"
+    >
       <div class="panel-header">
         <span class="panel-title">{{ activeTabLabel }}</span>
-        <span class="panel-subtitle">侧栏</span>
+        <button
+          class="panel-collapse-btn"
+          type="button"
+          title="折叠侧边栏面板"
+          aria-label="折叠侧边栏面板"
+          @click="toggleSidebarPanel"
+        >
+          <span class="material-icons">chevron_left</span>
+        </button>
       </div>
       <div class="panel-body">
         <div class="panel-scroll">
-          <FileExplorer v-show="activeTab === 'explorer'" />
+          <FileExplorer v-show="activeTab === 'explorer'" :class="{ 'explorer-with-views': hasExplorerViews }" />
           <SearchPanel v-show="activeTab === 'search'" />
-          <NotesOutlinePanel v-show="activeTab === 'notes'" />
+          <NotesOutlinePanel ref="notesPanel" v-show="activeTab === notesTab" :active="activeTab === notesTab && sidebarPanelVisible" />
           <GitSyncPanel v-show="activeTab === 'git'" />
+          <CodeExtensionViewsPanel
+            ref="extensionPanel"
+            v-show="extensionPanelVisible"
+            :class="{ 'explorer-extension-views': activeTab === 'explorer' }"
+            :active="extensionPanelVisible && sidebarPanelVisible"
+            :container-id="activeTab"
+            :fallback-view-ids="activeTab === 'codeViews' ? fallbackViewIds : undefined"
+            :exclude-view-ids="ANH_NOTES_VIEW_IDS"
+          />
           <PanelPlaceholder
-            v-show="!['explorer', 'search', 'notes', 'git'].includes(activeTab)"
+            v-show="!['explorer', 'search', notesTab, 'git'].includes(activeTab) && !extensionPanelVisible"
             :label="activeTabLabel"
           />
         </div>
@@ -60,44 +90,71 @@
       v-show="sidebarPanelVisible"
       class="sidebar-resizer"
       :class="{ 'is-dragging': isResizing }"
-      @mousedown.prevent="startResizing"
+      @pointerdown.prevent="startResizing"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import FileExplorer from './FileExplorer.vue';
 import SearchPanel from './SearchPanel.vue';
 import NotesOutlinePanel from './NotesOutlinePanel.vue';
 import GitSyncPanel from './GitSyncPanel.vue';
+import CodeExtensionViewsPanel from './CodeExtensionViewsPanel.vue';
+import CodeContributionIcon from './CodeContributionIcon.vue';
+import { codeSidebarViewTarget, registeredCodeSidebarViews, requestedCodeViewContainer } from 'src/services/codeViewContainers';
+import { resolveCodeViewDefinition } from 'src/services/codeMenus';
+import { requestedTreeView } from 'src/services/codeTreeViews';
+import { requestedWebviewView } from 'src/services/codeWebviewViews';
+import { ANH_NOTES_VIEW_IDS } from 'src/anh/notesTrees';
 import { useWorkspaceStore } from 'src/stores/workspace';
 import { useSettingsStore } from 'src/stores/settings';
 import { storage } from 'src/services/storage';
+import { gitBadgeCount } from 'src/services/gitBadgeState';
 import { useQuasar } from 'quasar';
 
 type SidebarTab = {
   key: string;
   label: string;
   icon: string;
+  contributedIcon?: string | undefined;
+  badge?: number | undefined;
 };
 
-const tabs: SidebarTab[] = [
+const $q = useQuasar();
+const sidebarViews = computed(() => registeredCodeSidebarViews({ dark: $q.dark.isActive }));
+const notesTab = computed(() => resolveCodeViewDefinition(ANH_NOTES_VIEW_IDS[0])?.containerId ?? 'notes');
+const fallbackViewIds = computed(() => sidebarViews.value.views.filter(view =>
+  !(ANH_NOTES_VIEW_IDS as readonly string[]).includes(view.id) && view.containerId !== 'explorer'
+  && !sidebarViews.value.containers.some(container => container.id === view.containerId),
+).map(view => view.id));
+const tabs = computed<SidebarTab[]>(() => [
   { key: 'explorer', label: '资源管理器', icon: 'folder' },
   { key: 'search', label: '搜索', icon: 'search' },
-  { key: 'notes', label: '便签与大纲', icon: 'library_books' },
-  { key: 'git', label: '源代码管理', icon: 'fork_right' },
+  ...sidebarViews.value.containers.map(container => ({
+    key: container.id, label: container.title, contributedIcon: container.icon, icon: 'view_sidebar',
+  })),
+  ...(fallbackViewIds.value.length ? [{ key: 'codeViews', label: '扩展视图', icon: 'extension' }] : []),
+  { key: 'git', label: '源代码管理', icon: 'fork_right', badge: gitBadgeCount.value || undefined },
   { key: 'dashboard', label: '创作工作台', icon: 'dashboard' },
-  { key: 'debug', label: '运行调试', icon: 'bug_report' },
-];
+]);
 
+const shellRef = ref<HTMLElement | null>(null);
 const activeTab = ref<SidebarTab['key']>('explorer');
+const extensionPanel = ref<InstanceType<typeof CodeExtensionViewsPanel>>();
+const notesPanel = ref<InstanceType<typeof NotesOutlinePanel>>();
+const hasExplorerViews = computed(() => sidebarViews.value.views.some(view => view.containerId === 'explorer'));
+const extensionPanelVisible = computed(() => activeTab.value !== notesTab.value && (
+  activeTab.value === 'explorer' ? hasExplorerViews.value
+    : activeTab.value === 'codeViews' || sidebarViews.value.containers.some(container => container.id === activeTab.value)
+));
 const isResizing = ref(false);
 
-const DEFAULT_SIDEBAR_WIDTH = 240;
-const MIN_SIDEBAR_WIDTH = 180;
+const DEFAULT_SIDEBAR_WIDTH = 260;
+const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 520;
-const ACTIVITY_BAR_WIDTH = 56;
+const ACTIVITY_BAR_WIDTH = 48;
 const SIDEBAR_WIDTH_KEY = 'sidebarWidth';
 
 const sidebarWidth = ref<number>(DEFAULT_SIDEBAR_WIDTH);
@@ -109,9 +166,29 @@ const sidebarPanelVisible = computed<boolean>({
   get: () => workspaceStore.state.sidebarPanelVisible,
   set: (value) => workspaceStore.setSidebarPanelVisible(value),
 });
+let pendingViewId: string | undefined;
+function openRequestedView() {
+  const target = pendingViewId && codeSidebarViewTarget(pendingViewId);
+  if (!target) return;
+  pendingViewId = undefined; activeTab.value = target; sidebarPanelVisible.value = true;
+  window.dispatchEvent(new CustomEvent('open-sidebar-tab', { detail: target }));
+}
+watch(requestedTreeView, request => { if (request) { pendingViewId = request.id; openRequestedView(); } }, { immediate: true });
+watch(requestedWebviewView, request => { if (request) { pendingViewId = request.id; openRequestedView(); } }, { immediate: true });
+watch(sidebarViews, openRequestedView);
+watch(requestedCodeViewContainer, async request => {
+  if (!request || !sidebarViews.value.containers.some(container => container.id === request.id)) return;
+  activeTab.value = request.id; sidebarPanelVisible.value = true;
+  window.dispatchEvent(new CustomEvent('open-sidebar-tab', { detail: request.id }));
+  await nextTick();
+  if (activeTab.value !== request.id || requestedCodeViewContainer.value !== request) return;
+  if (activeTab.value === notesTab.value) await notesPanel.value?.focus?.();
+  else await extensionPanel.value?.focus?.();
+});
+watch(tabs, values => { if (!values.some(tab => tab.key === activeTab.value)) activeTab.value = 'explorer'; });
 
 const activeTabLabel = computed(
-  () => tabs.find((tab) => tab.key === activeTab.value)?.label ?? '侧栏',
+  () => tabs.value.find((tab) => tab.key === activeTab.value)?.label ?? '侧栏',
 );
 
 const effectiveSidebarWidth = computed(() => {
@@ -189,7 +266,7 @@ function toggleSidebarPanel() {
   void persistSidebarPanelVisibility();
 }
 
-function handleMouseMove(event: MouseEvent) {
+function handlePointerMove(event: PointerEvent) {
   if (!isResizing.value) return;
   const delta = event.clientX - dragStartX;
   const nextWidth = clampWidth(dragStartWidth + delta);
@@ -199,34 +276,34 @@ function handleMouseMove(event: MouseEvent) {
 function stopResizing() {
   if (!isResizing.value) return;
   isResizing.value = false;
-  window.removeEventListener('mousemove', handleMouseMove);
-  window.removeEventListener('mouseup', stopResizing);
+  window.removeEventListener('pointermove', handlePointerMove);
+  window.removeEventListener('pointerup', stopResizing);
+  window.removeEventListener('pointercancel', stopResizing);
   document.body.style.userSelect = '';
   void persistSidebarWidth(sidebarWidth.value);
 }
 
-function startResizing(event: MouseEvent) {
+function startResizing(event: PointerEvent) {
   if (!sidebarPanelVisible.value) return;
   isResizing.value = true;
   dragStartX = event.clientX;
   dragStartWidth = sidebarWidth.value;
   document.body.style.userSelect = 'none';
-  window.addEventListener('mousemove', handleMouseMove);
-  window.addEventListener('mouseup', stopResizing);
+  window.addEventListener('pointermove', handlePointerMove);
+  window.addEventListener('pointerup', stopResizing);
+  window.addEventListener('pointercancel', stopResizing);
 }
 
-// 键盘事件处理
+// 键盘事件处理：仅在焦点位于侧栏内部且无弹窗/菜单打开时，Escape 才折叠面板
 function handleKeyDown(event: KeyboardEvent) {
-  // 快捷键支持 (Escape 键隐藏面板)
-  if (event.key === 'Escape' && sidebarPanelVisible.value) {
-    sidebarPanelVisible.value = false;
-    return;
-  }
+  if (event.key !== 'Escape' || !sidebarPanelVisible.value || event.defaultPrevented) return;
+  if (!shellRef.value?.contains(document.activeElement)) return;
+  if (document.querySelector('.q-dialog, .q-menu')) return;
+  sidebarPanelVisible.value = false;
 }
 
 const { upsertAndFocus } = workspaceStore;
 const settingsStore = useSettingsStore();
-const $q = useQuasar();
 
 // 持久化面板可见性状态
 async function persistSidebarPanelVisibility() {
@@ -267,7 +344,15 @@ function createSaveCallback() {
         settingsStore.setImageViewingShowPinchCenter(parsedSettings.imageViewing.showPinchCenter);
       }
       if (parsedSettings.theme) {
-        settingsStore.setThemeMode(parsedSettings.theme.mode);
+        const themeConfig = parsedSettings.theme as {
+          mode: 'light' | 'dark' | 'auto';
+          colorTheme?: string;
+        };
+        if (themeConfig.colorTheme) {
+          settingsStore.setColorTheme(themeConfig.colorTheme);
+        } else {
+          settingsStore.setThemeMode(themeConfig.mode);
+        }
       }
       if (parsedSettings.editor) {
         settingsStore.setEditorFontSize(parsedSettings.editor.fontSize);
@@ -394,25 +479,27 @@ const PanelPlaceholder = defineComponent({
 
 function handleOpenSidebarTab(event: Event) {
   if (!(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
-  if (!tabs.some((tab) => tab.key === event.detail)) return;
+  const target = event.detail === 'notes' ? notesTab.value : event.detail;
+  if (!tabs.value.some((tab) => tab.key === target)) return;
   sidebarPanelVisible.value = true;
-  activeTab.value = event.detail;
+  activeTab.value = target;
 }
 
 onMounted(async () => {
+  window.addEventListener('open-sidebar-tab', handleOpenSidebarTab);
   try {
     await loadSidebarWidth();
   } catch (error) {
     console.warn('初始化侧边栏失败，将使用默认值', error);
   }
   // 添加键盘事件监听
-  window.addEventListener('open-sidebar-tab', handleOpenSidebarTab);
   window.addEventListener('keydown', handleKeyDown);
 });
 onBeforeUnmount(() => {
   if (isResizing.value) {
-    window.removeEventListener('mousemove', handleMouseMove);
-    window.removeEventListener('mouseup', stopResizing);
+    window.removeEventListener('pointermove', handlePointerMove);
+    window.removeEventListener('pointerup', stopResizing);
+    window.removeEventListener('pointercancel', stopResizing);
   }
   window.removeEventListener('open-sidebar-tab', handleOpenSidebarTab);
   window.removeEventListener('keydown', handleKeyDown);
@@ -428,17 +515,16 @@ onBeforeUnmount(() => {
   position: relative;
 }
 
-/* 侧边栏面板显示/隐藏动画 */
+/* 侧边栏面板 */
 .sidebar-panel {
-  width: 240px;
-  min-width: 240px;
+  width: 260px;
+  min-width: 200px;
   height: 100%;
   background-color: var(--vscode-sideBar-background);
   border-right: 1px solid var(--vscode-sideBar-border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: all 0.2s ease-in-out;
   flex-shrink: 0;
   position: relative;
 }
@@ -451,9 +537,26 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.sidebar-panel * {
-  opacity: 1;
-  transition: opacity 0.15s ease-in-out;
+.panel-collapse-btn {
+  border: 0;
+  background: transparent;
+  color: var(--vscode-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.panel-collapse-btn:hover {
+  background: var(--vscode-list-hoverBackground);
+  color: var(--vscode-text);
+}
+
+.panel-collapse-btn .material-icons {
+  font-size: 18px;
 }
 
 .panel-body {
@@ -466,35 +569,77 @@ onBeforeUnmount(() => {
 
 .panel-scroll {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
+  inset: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   width: 100%;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 0;
+}
+
+.explorer-with-views {
+  flex: 1 1 55%;
+  height: auto;
+  min-height: 120px;
+  overflow: hidden;
+}
+
+.explorer-extension-views {
+  flex: 1 1 45%;
+  height: auto;
+  min-height: 120px;
+  border-top: 1px solid var(--vscode-border);
+  overflow: hidden;
+}
+
+.activity-btn :deep(.codicon),
+.activity-btn :deep(.q-icon) {
+  font-size: 20px;
+}
+
+.activity-btn {
+  position: relative;
+}
+
+.activity-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--vscode-activityBarBadge-background, var(--vscode-accent, #007acc));
+  color: var(--vscode-activityBarBadge-foreground, #ffffff);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-sizing: border-box;
+  pointer-events: none;
 }
 
 /* 活动栏底部按钮组 */
 .activity-bar-footer {
   margin-top: auto;
-  padding-top: 8px;
+  padding: 6px 0 8px;
   border-top: 1px solid var(--vscode-border);
   width: 100%;
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  background: var(--vscode-activity-bg);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 /* 侧边栏切换按钮 */
 .toggle-btn {
   background-color: var(--vscode-button-secondaryBackground);
   border: 1px solid var(--vscode-button-secondaryBorder);
-  margin-bottom: 4px;
 }
 
 .toggle-btn:hover {
@@ -513,16 +658,19 @@ onBeforeUnmount(() => {
 .sidebar-resizer {
   position: absolute;
   top: 0;
-  right: -2px;
+  right: -3px;
   width: 6px;
   height: 100%;
   cursor: col-resize;
+  touch-action: none;
   background: transparent;
+  z-index: 4;
   transition: background-color 0.15s ease;
 }
 
 .sidebar-resizer:hover,
 .sidebar-resizer.is-dragging {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--vscode-accent);
+  opacity: 0.45;
 }
 </style>

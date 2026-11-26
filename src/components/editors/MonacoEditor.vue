@@ -26,26 +26,36 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue';
+import 'src/services/codeMonacoLanguageConfiguration';
+import { registerCodeTypeset } from 'src/services/codeTypeset';
+import { bindCodeEditorSettings } from 'src/services/codeEditorSettings';
+import { bindCodeMonacoKeybindings } from 'src/services/codeMonacoKeybindings';
+import { editorInstanceId } from 'src/services/editorTabIdentity';
+import { getMonacoDocument } from 'src/services/monacoDocuments';
+import { setCodeEditorVisible } from 'src/services/codeApi';
+import { ref, reactive, onMounted, onBeforeUnmount, onActivated, onDeactivated, watch } from 'vue';
 import * as monaco from 'monaco-editor';
 import type { OpenFile } from 'src/stores/workspace';
-import type { EditorViewState } from 'src/types/editorState';
+import type { EditorViewState, DocumentContentChange } from 'src/types/editorState';
 import { useSettingsStore } from 'src/stores/settings';
+import { getActiveMonacoThemeId, registerMonacoThemeEngine } from 'src/services/codeThemeService';
+import {
+  registerMonacoJson5EditorActions,
+  registerMonacoJsonLanguages,
+} from 'src/services/monacoJsonLanguages';
+registerMonacoThemeEngine(monaco.editor);
+registerMonacoJsonLanguages();
 import { registerEditorCommands, unregisterEditorCommands } from 'src/services/editorCommands';
 import { saveFile } from 'src/services/fileSaver';
 import { setupMobileInputMethodAdapter } from 'src/utils/inputMethodAdapter';
-import {
-  applyRoleHighlights,
-  clearRoleHighlights,
-  ROLE_HIGHLIGHTS_CHANGED_EVENT,
-} from 'src/services/roleHighlight';
+import { useMobileViewport } from 'src/utils/mobileViewport';
 
 const props = defineProps<{
   file: OpenFile;
 }>();
 
 const emit = defineEmits<{
-  'update:content': [content: string];
+  'update:content': [content: string, changes?: readonly DocumentContentChange[]];
   'update:viewState': [state: EditorViewState];
 }>();
 
@@ -53,9 +63,41 @@ const editorEl = ref<HTMLDivElement | null>(null);
 const settingsStore = useSettingsStore();
 let editor: monaco.editor.IStandaloneCodeEditor | null = null;
 let registeredCommandPath: string | null = null;
-let roleHighlightsChangedListener: (() => void) | null = null;
+let typesetBinding: { dispose(): void } | undefined;
+let settingsBinding: { dispose(): void } | undefined;
+let keybindingsBinding: { dispose(): void } | undefined;
+let json5ActionsBinding: { dispose(): void } | undefined;
+let cleanupIME: (() => void) | undefined;
+let imeSetupTimer: ReturnType<typeof setTimeout> | undefined;
+let viewStateTimer: ReturnType<typeof setTimeout> | undefined;
+const mobileDevice = isMobileDevice();
+const mobileViewport = useMobileViewport();
 
-const monacoTheme = settingsStore.isDarkMode ? 'vs-dark' : 'vs';
+function flushViewState() {
+  if (viewStateTimer) {
+    clearTimeout(viewStateTimer);
+    viewStateTimer = undefined;
+  }
+  const state = editor?.saveViewState();
+  if (state) emit('update:viewState', state as unknown as EditorViewState);
+}
+
+function scheduleViewStateEmit() {
+  if (viewStateTimer) clearTimeout(viewStateTimer);
+  viewStateTimer = setTimeout(() => {
+    viewStateTimer = undefined;
+    const state = editor?.saveViewState();
+    if (state) emit('update:viewState', state as unknown as EditorViewState);
+  }, 400);
+}
+
+onActivated(() => setCodeEditorVisible(editorInstanceId(props.file), true));
+onDeactivated(() => {
+  flushViewState();
+  setCodeEditorVisible(editorInstanceId(props.file), false);
+});
+
+const monacoTheme = getActiveMonacoThemeId();
 
 // 选择手柄状态管理
 const selectionHandles = reactive({
@@ -80,8 +122,8 @@ function isMobileDevice(): boolean {
 // 更新手柄位置的核心函数
 function updateSelectionHandles() {
   // 仅在移动端显示拖动手柄，桌面端直接返回
-  if (!isMobileDevice()) {
-    selectionHandles.visible = false;
+  if (!mobileDevice) {
+    if (selectionHandles.visible) selectionHandles.visible = false;
     return;
   }
 
@@ -244,38 +286,42 @@ function onGlobalTouchEnd() {
 function registerCommandsForFile(file: OpenFile) {
   if (!file.path || !editor) return;
   if (registeredCommandPath && registeredCommandPath !== file.path) {
-    unregisterEditorCommands(registeredCommandPath);
+    unregisterEditorCommands(registeredCommandPath, editorInstanceId(file));
     registeredCommandPath = null;
   }
 
-  registerEditorCommands(file.path, {
-    cut: () => {
-      editor?.trigger('toolbar', 'editor.action.clipboardCutAction', null);
-    },
-    copy: () => {
-      editor?.trigger('toolbar', 'editor.action.clipboardCopyAction', null);
-    },
-    paste: () => {
-      if (!editor) return;
+  registerEditorCommands(
+    file.path,
+    {
+      cut: () => {
+        editor?.trigger('toolbar', 'editor.action.clipboardCutAction', null);
+      },
+      copy: () => {
+        editor?.trigger('toolbar', 'editor.action.clipboardCopyAction', null);
+      },
+      paste: () => {
+        if (!editor) return;
 
-      try {
-        editor.trigger('toolbar', 'editor.action.clipboardPasteAction', {
-          pasteOnNewLine: false,
-        });
-      } catch (err) {
-        const rawMessage =
-          err instanceof Error ? err.message : typeof err === 'string' ? err : '未知错误';
+        try {
+          editor.trigger('toolbar', 'editor.action.clipboardPasteAction', {
+            pasteOnNewLine: false,
+          });
+        } catch (err) {
+          const rawMessage =
+            err instanceof Error ? err.message : typeof err === 'string' ? err : '未知错误';
 
-        if (rawMessage.includes("unknown service 'productService'")) {
-          throw new Error(
-            'Monaco 内部粘贴服务在当前运行环境不可用,这是一个已知限制。请改用键盘快捷键 Ctrl+V 进行粘贴。',
-          );
+          if (rawMessage.includes("unknown service 'productService'")) {
+            throw new Error(
+              'Monaco 内部粘贴服务在当前运行环境不可用,这是一个已知限制。请改用键盘快捷键 Ctrl+V 进行粘贴。',
+            );
+          }
+
+          throw new Error(`Monaco 粘贴命令失败: ${rawMessage}`);
         }
-
-        throw new Error(`Monaco 粘贴命令失败: ${rawMessage}`);
-      }
+      },
     },
-  });
+    editorInstanceId(file),
+  );
   registeredCommandPath = file.path;
 }
 
@@ -283,12 +329,6 @@ function registerCommandsForFile(file: OpenFile) {
 function isLargeFile(content: string): boolean {
   const threshold = settingsStore.editor.largeFileThreshold ?? 500000;
   return content.length > threshold;
-}
-
-function refreshRoleHighlights(file: OpenFile = props.file): void {
-  if (!editor) return;
-  if (/\.(md|markdown|txt)$/iu.test(file.name)) void applyRoleHighlights(editor, file);
-  else clearRoleHighlights(editor);
 }
 
 onMounted(() => {
@@ -309,15 +349,25 @@ onMounted(() => {
     );
   }
 
+  const compactMobile = mobileDevice || mobileViewport.isCompactViewport;
   editor = monaco.editor.create(editorEl.value, {
-    value: props.file.content,
-    language,
+    model: getMonacoDocument(props.file, language, { forceLanguage: isLarge }),
     theme: monacoTheme,
     automaticLayout: true,
+    fixedOverflowWidgets: true,
     wordWrap: settingsStore.editor.wordWrap ? 'on' : 'off',
     fontSize: settingsStore.editor.fontSize,
     fontFamily: settingsStore.editor.fontFamily,
     tabSize: settingsStore.editor.tabSize,
+    // 移动端/窄屏精简边距，避免小地图和宽装订线挤压文本，并让补全弹窗留在软键盘上方可见区
+    ...(compactMobile
+      ? {
+          minimap: { enabled: false },
+          glyphMargin: false,
+          lineNumbersMinChars: 3,
+          scrollBeyondLastLine: true,
+        }
+      : {}),
     // 大文件优化选项
     ...(isLarge
       ? {
@@ -332,10 +382,18 @@ onMounted(() => {
 
   // 注册剪贴板命令
   registerCommandsForFile(props.file);
-
-  refreshRoleHighlights();
-  roleHighlightsChangedListener = () => refreshRoleHighlights();
-  window.addEventListener(ROLE_HIGHLIGHTS_CHANGED_EVENT, roleHighlightsChangedListener);
+  typesetBinding = registerCodeTypeset(editor, () => props.file);
+  keybindingsBinding = bindCodeMonacoKeybindings(editor, () => props.file);
+  json5ActionsBinding = registerMonacoJson5EditorActions(editor);
+  settingsBinding = bindCodeEditorSettings(
+    editor,
+    () => ({
+      root: props.file.workspaceRoot ?? null,
+      languageId: editor?.getModel()?.getLanguageId() ?? language,
+    }),
+    () => ({ ...settingsStore.editor }),
+    () => isLargeFile(props.file.content),
+  );
 
   // 注册保存快捷键 (Ctrl/Cmd + S)
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -345,7 +403,6 @@ onMounted(() => {
 
   // 移动端输入法适配
   if (isMobileDevice()) {
-    let cleanupIME: (() => void) | undefined;
     const setupIMEAdapter = () => {
       if (editorEl.value && !cleanupIME) {
         cleanupIME = setupMobileInputMethodAdapter(editorEl.value, {
@@ -356,60 +413,62 @@ onMounted(() => {
     };
 
     // 延迟初始化，确保 DOM 完全就绪
-    setTimeout(setupIMEAdapter, 100);
+    imeSetupTimer = setTimeout(setupIMEAdapter, 100);
   }
 
-  // 恢复视图状态
+  // 恢复视图状态（跳过 contributionsState，避免 Monaco WordHighlighter.restore 取消内部 Delayer 产生未捕获 Canceled）
   if (props.file.viewState) {
-    editor.restoreViewState(props.file.viewState as unknown as monaco.editor.ICodeEditorViewState);
+    const saved = props.file.viewState as unknown as Partial<monaco.editor.ICodeEditorViewState>;
+    const safeState: monaco.editor.ICodeEditorViewState = {
+      cursorState: saved.cursorState ?? [],
+      viewState: saved.viewState as monaco.editor.ICodeEditorViewState['viewState'],
+      contributionsState: {},
+    };
+    if (safeState.viewState) {
+      editor.restoreViewState(safeState);
+    }
   }
 
   // 监听内容变化
-  editor.onDidChangeModelContent(() => {
+  editor.onDidChangeModelContent((event) => {
     const content = editor?.getValue() ?? '';
-    emit('update:content', content);
+    emit('update:content', content, event.changes);
   });
 
-  // 监听选区变化，更新手柄位置
+  // 监听选区变化，更新手柄位置（节流保存视图状态，避免滚动/打字每帧序列化）
   editor.onDidChangeCursorSelection(() => {
-    updateSelectionHandles();
+    if (mobileDevice) updateSelectionHandles();
+    scheduleViewStateEmit();
   });
 
   // 监听滚动，更新手柄位置
   editor.onDidScrollChange(() => {
-    updateSelectionHandles();
+    if (mobileDevice) updateSelectionHandles();
+    scheduleViewStateEmit();
   });
 
   // 监听主题变化
   watch(
-    () => settingsStore.isDarkMode,
-    (isDark) => {
-      monaco.editor.setTheme(isDark ? 'vs-dark' : 'vs');
+    () => [settingsStore.activeColorThemeId, settingsStore.isDarkMode],
+    () => {
+      monaco.editor.setTheme(getActiveMonacoThemeId());
     },
   );
 
-  // 监听换行设置
+  // 监听移动端视口与软键盘高度变化，重新布局 Monaco 使内置补全框与光标保持在输入法上方
   watch(
-    () => settingsStore.editor.wordWrap,
-    (wrap) => {
-      editor?.updateOptions({ wordWrap: wrap ? 'on' : 'off' });
-    },
-    { immediate: false },
-  );
-
-  // 监听字号/字体/Tab 大小设置
-  watch(
-    () => [
-      settingsStore.editor.fontSize,
-      settingsStore.editor.fontFamily,
-      settingsStore.editor.tabSize,
-    ],
-    ([fontSize, fontFamily, tabSize]) => {
-      editor?.updateOptions({
-        ...(typeof fontSize === 'number' ? { fontSize } : {}),
-        ...(typeof fontFamily === 'string' ? { fontFamily } : {}),
-        ...(typeof tabSize === 'number' ? { tabSize } : {}),
-      });
+    () => [mobileViewport.viewportWidth, mobileViewport.viewportHeight, mobileViewport.keyboardVisible],
+    () => {
+      if (!editor) return;
+      const isCompactNow = mobileDevice || mobileViewport.isCompactViewport;
+      if (isCompactNow) {
+        editor.updateOptions({ minimap: { enabled: false }, glyphMargin: false, lineNumbersMinChars: 3 });
+      }
+      editor.layout();
+      if (mobileViewport.keyboardVisible) {
+        const pos = editor.getPosition();
+        if (pos) editor.revealPositionInCenterIfOutsideViewport(pos);
+      }
     },
   );
 
@@ -442,34 +501,32 @@ onMounted(() => {
 
       // 重新注册此文件的剪贴板命令
       registerCommandsForFile(newFile);
-      refreshRoleHighlights(newFile);
     },
     { deep: false },
   );
 
-  watch(
-    () => props.file.content,
-    (content) => {
-      if (!editor || !/\.(md|markdown|txt)$/iu.test(props.file.name)) return;
-      void applyRoleHighlights(editor, { path: props.file.path, content });
-    },
-  );
 });
 
 onBeforeUnmount(() => {
+  json5ActionsBinding?.dispose();
+  keybindingsBinding?.dispose();
+  settingsBinding?.dispose();
+  typesetBinding?.dispose();
+  if (viewStateTimer) {
+    clearTimeout(viewStateTimer);
+    viewStateTimer = undefined;
+  }
+  if (imeSetupTimer) clearTimeout(imeSetupTimer);
+  cleanupIME?.();
   // 清理剪贴板命令注册
   if (registeredCommandPath) {
-    unregisterEditorCommands(registeredCommandPath);
+    unregisterEditorCommands(registeredCommandPath, editorInstanceId(props.file));
     registeredCommandPath = null;
   }
 
   // 清理选择手柄的全局事件监听器
   window.removeEventListener('touchmove', onGlobalTouchMove);
   window.removeEventListener('touchend', onGlobalTouchEnd);
-  if (roleHighlightsChangedListener) {
-    window.removeEventListener(ROLE_HIGHLIGHTS_CHANGED_EVENT, roleHighlightsChangedListener);
-    roleHighlightsChangedListener = null;
-  }
 
   if (editor) {
     // 保存视图状态
@@ -477,7 +534,6 @@ onBeforeUnmount(() => {
     if (viewState) {
       emit('update:viewState', viewState as unknown as EditorViewState);
     }
-    clearRoleHighlights(editor);
     editor.dispose();
     editor = null;
   }
@@ -507,18 +563,27 @@ function getLanguageFromFileName(fileName: string): string {
     // Data formats
     json: 'json',
     jsonc: 'json',
+    ojson: 'json',
+    rjson: 'json',
+    json5: 'json5',
+    ojson5: 'json5',
+    rjson5: 'json5',
+    tjson5: 'json5',
     xml: 'xml',
     yaml: 'yaml',
     yml: 'yaml',
     toml: 'toml',
     ini: 'ini',
     conf: 'ini',
+    gitignore: 'ini',
+    wcignore: 'ini',
 
     // Markdown & Text
     md: 'markdown',
     markdown: 'markdown',
     txt: 'plaintext',
     log: 'plaintext',
+    typ: 'typst',
 
     // Programming languages
     vue: 'html', // Vue SFC
@@ -555,6 +620,7 @@ function getLanguageFromMime(mime: string): string {
   const mimeMap: Record<string, string> = {
     'text/javascript': 'javascript',
     'application/json': 'json',
+    'application/json5': 'json5',
     'text/html': 'html',
     'text/css': 'css',
     'text/typescript': 'typescript',
@@ -652,6 +718,16 @@ function getLanguageFromMime(mime: string): string {
 @supports (padding: max(0px)) {
   .monaco-editor-container {
     padding-bottom: max(0px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 768px) {
+  .monaco-editor-container :deep(.monaco-editor .suggest-widget) {
+    max-width: calc(100vw - 16px) !important;
+  }
+
+  .monaco-editor-container :deep(.monaco-editor .suggest-widget .monaco-list-row) {
+    line-height: 28px !important;
   }
 }
 </style>

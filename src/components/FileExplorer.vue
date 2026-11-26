@@ -1,5 +1,5 @@
 <template>
-  <div class="vscode-explorer">
+  <div ref="explorerElement" class="vscode-explorer">
     <div class="explorer-toolbar">
       <div class="explorer-title">
         文件资源管理器
@@ -164,7 +164,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, reactive, ref, onMounted, onBeforeUnmount, watch } from 'vue';
+import { sortExplorerEntries, persistExplorerOrder, explorerOrderMenu, refreshExplorerOrder } from 'src/services/explorerOrder';
+import { workspaceRelativePath } from 'src/services/workspacePaths';
+import { performCodeWorkspaceFileGesture } from 'src/services/codeWorkspaceEdits';
+import { resolveProjectEntry } from 'src/services/projectCompatibility';
+import { createCodeExplorerRevealer, registerCodeExplorerRevealer } from 'src/services/codeExplorer';
+import { commands, Uri } from 'src/services/codeApi';
+import { computed, h, reactive, ref, onMounted, onBeforeUnmount, toRaw, watch } from 'vue';
 
 // 添加 Capacitor 全局类型声明
 declare global {
@@ -185,9 +191,12 @@ import {
   persistLastWorkspace,
   loadLastWorkspace,
   getPersistedDirectoryHandle,
+  getLocalWorkspaceIdentity,
 } from 'src/services/workspacePersistence';
+import { runInitialWorkspaceRestore } from 'src/services/workspaceBootstrap';
 // import type { Directory as CapDirectory } from '@capacitor/filesystem';
 import TreePanel from './TreePanel.vue';
+import { openCodeWorkspace, pickCodeWorkspace, registerCodeWorkspaceLocation, registerCodeWorkspaceOpener } from 'src/services/codeWorkspaceFolders';
 import { setGitWorkspaceRoot } from 'src/services/gitSync';
 import { setRoleHighlightRoot } from 'src/services/roleHighlight';
 import { useProjectStore } from 'src/stores/project';
@@ -247,6 +256,7 @@ function replacePathBase(
 }
 
 const explorerData = ref<ExplorerNode[]>([]);
+const explorerElement = ref<HTMLElement>();
 const explorerExpanded = ref(true);
 const currentRootEntry = ref<FsEntry | null>(null);
 const stopWatcher = ref<(() => void) | null>(null);
@@ -313,6 +323,7 @@ const contextMenuOptions = computed(() => {
   const hasClipboard = !!clipboard.item;
 
   return [
+    { label: '打开方式…', key: 'open-with', disabled: node?.type !== 'file' },
     { label: '新建文件', key: 'new-file' },
     { label: '新建文件夹', key: 'new-folder' },
     { label: '剪切', key: 'cut', disabled: !node },
@@ -321,10 +332,14 @@ const contextMenuOptions = computed(() => {
     { label: '重命名', key: 'rename', disabled: !node },
     { label: '删除', key: 'delete', disabled: !node },
     { label: '属性', key: 'info', disabled: !node },
+    ...(currentRootEntry.value && pasteTarget && explorerOrderMenu(currentRootEntry.value, pasteTarget.path ?? pasteTarget.key) ? [{ label: explorerOrderMenu(currentRootEntry.value, pasteTarget.path ?? pasteTarget.key)!.label, key: 'extension-order' }] : []),
   ];
 });
 
-const openFiles = computed(() => workspace.openFiles);
+const openFiles = computed(() => {
+  const opened = new Set(Object.values(workspace.editorGroups.groups).flatMap(group => group.tabs.map(tab => tab.fileUid)));
+  return workspace.openFiles.filter(file => opened.has(file.uid));
+});
 const openedExpanded = ref(true);
 const openedSelected = computed(() => (workspace.currentFile ? [workspace.currentFile.path] : []));
 const openedHeight = ref(220);
@@ -333,9 +348,11 @@ const MIN_OPENED_HEIGHT = 80;
 const MAX_OPENED_HEIGHT = 400;
 
 watch(currentRootEntry, (entry) => {
-  setGitWorkspaceRoot(entry);
+  setGitWorkspaceRoot(entry, workspace.workspaceId);
   setRoleHighlightRoot(entry);
-  setRootEntry(entry);
+  if (toRaw(workspace.rootEntry) !== toRaw(entry)) {
+    setRootEntry(entry);
+  }
   void projectStore.setRoot(entry);
 }, { immediate: true });
 const openedTreeData = computed<TreeOption[]>(() =>
@@ -347,9 +364,26 @@ const openedTreeData = computed<TreeOption[]>(() =>
   })),
 );
 
+let folderOpener: { dispose(): void } | undefined;
+let explorerRevealer: { dispose(): void } | undefined;
+let workspaceOpenRevision = 0;
 onMounted(() => {
-  void restoreLastWorkspace();
+  folderOpener = registerCodeWorkspaceOpener(activateWorkspaceEntry);
+  explorerRevealer = registerCodeExplorerRevealer(createCodeExplorerRevealer({
+    root: () => currentRootEntry.value,
+    nodes: () => explorerData.value,
+    refresh: refreshExplorerTree,
+    select(path) {
+      explorerExpanded.value = true;
+      expandedKeys.value = [...new Set([...expandedKeys.value, ...path.slice(0, -1).map(node => node.key)])];
+      selectedKeys.value = [path[path.length - 1]!.key];
+    },
+    row: key => Array.from(explorerElement.value?.querySelectorAll<HTMLElement>('[data-explorer-key]') ?? [])
+      .find(row => row.dataset.explorerKey === key),
+  }));
+  void runInitialWorkspaceRestore(restoreLastWorkspace);
   window.addEventListener('git-sync-completed', scheduleRefresh);
+  window.addEventListener('explorer-order-changed', scheduleRefresh);
   window.addEventListener('workspace-files-changed', handleWorkspaceFilesChanged);
   window.addEventListener('open-workspace-requested', handleOpenWorkspaceRequested);
   window.addEventListener('click', globalListeners.click);
@@ -357,7 +391,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  ++workspaceOpenRevision;
+  explorerRevealer?.dispose();
+  folderOpener?.dispose();
   window.removeEventListener('git-sync-completed', scheduleRefresh);
+  window.removeEventListener('explorer-order-changed', scheduleRefresh);
   window.removeEventListener('workspace-files-changed', handleWorkspaceFilesChanged);
   window.removeEventListener('open-workspace-requested', handleOpenWorkspaceRequested);
   window.removeEventListener('click', globalListeners.click);
@@ -508,6 +546,8 @@ function handlePressStart(node: ExplorerNode, e: PointerEvent) {
 function nodeProps({ option }: { option: TreeOption }) {
   const node = option as ExplorerNode;
   return {
+    'data-explorer-key': node.key,
+    tabindex: -1,
     onPointerdown: (e: PointerEvent) => handlePressStart(node, e),
     onPointerup: clearLongPressTimer,
     onPointerleave: clearLongPressTimer,
@@ -521,6 +561,7 @@ function nodeProps({ option }: { option: TreeOption }) {
 }
 
 async function restoreLastWorkspace() {
+  const captured = workspaceOpenRevision;
   try {
     const persisted = await loadLastWorkspace();
     if (!persisted || persisted.platform !== Fs.getPlatform()) {
@@ -563,6 +604,9 @@ async function restoreLastWorkspace() {
     if (!rootEntry) return;
 
     const treeEntries = await Fs.buildTree(rootEntry);
+    if (captured !== workspaceOpenRevision) return;
+    const identity = await getLocalWorkspaceIdentity(rootEntry);
+    if (captured !== workspaceOpenRevision) return;
     const rootKey = rootEntry.path?.trim() || rootEntry.name || 'workspace';
     const normalizedPath = rootEntry.path ?? rootKey;
     explorerData.value = [
@@ -572,7 +616,7 @@ async function restoreLastWorkspace() {
         type: 'folder',
         path: normalizedPath,
         fsEntry: rootEntry,
-        children: convertFsTreeToExplorer(treeEntries, rootKey),
+        children: convertFsTreeToExplorer(treeEntries, rootKey, rootEntry),
         ...(rootEntry.webHandle
           ? { handle: rootEntry.webHandle as FileSystemDirectoryHandle }
           : {}),
@@ -581,9 +625,9 @@ async function restoreLastWorkspace() {
     expandedKeys.value = [rootKey];
     selectedKeys.value = [];
     contextMenu.node = null;
+    await switchWorkspace(identity, normalizedPath, rootEntry.capDirectory, rootEntry);
     currentRootEntry.value = rootEntry;
     await restartWatcher();
-    await switchWorkspace(rootKey, normalizedPath, rootEntry.capDirectory);
   } catch (error) {
     console.warn('恢复最近打开的文件夹失败', error);
   }
@@ -726,11 +770,14 @@ function scheduleRefresh() {
   }, 200);
 }
 
-async function refreshExplorerTree() {
+async function refreshExplorerTree(isCurrent: () => boolean = () => true) {
   const root = currentRootEntry.value;
   if (!root) return;
+  const openRevision = workspaceOpenRevision;
   try {
+    await refreshExplorerOrder(root);
     const treeEntries = await Fs.buildTree(root);
+    if (currentRootEntry.value !== root || openRevision !== workspaceOpenRevision || !isCurrent()) return;
     const rootKey = root.path?.trim() || root.name || 'workspace';
     const prevExpanded = [...expandedKeys.value];
     const prevSelected = [...selectedKeys.value];
@@ -741,7 +788,7 @@ async function refreshExplorerTree() {
         type: 'folder',
         path: root.path ?? rootKey,
         fsEntry: root,
-        children: convertFsTreeToExplorer(treeEntries, rootKey),
+        children: convertFsTreeToExplorer(treeEntries, rootKey, root),
         ...(root.webHandle ? { handle: root.webHandle as FileSystemDirectoryHandle } : {}),
       },
     ];
@@ -757,10 +804,11 @@ async function handleDrop(info: TreeDropInfo) {
   const dragNode = info.dragNode as ExplorerNode | undefined;
 
   if (!dragNode || dragNode.key === node.key) return;
-  if (info.dropPosition === 'inside' && isDescendant(dragNode.key, node.key)) return;
+  const sourceKey = dragNode.key;
+  if (info.dropPosition === 'inside' && isDescendant(sourceKey, node.key)) return;
   if (!dragNode.fsEntry) return;
 
-  const sourceParentNode = findParentNode(dragNode.key);
+  const sourceParentNode = findParentNode(sourceKey);
   const sourceParentFs = sourceParentNode?.fsEntry;
   if (!sourceParentFs) {
     window.alert('无法移动根目录');
@@ -774,7 +822,7 @@ async function handleDrop(info: TreeDropInfo) {
   }
   const targetFs = targetDirNode.fsEntry;
 
-  const name = validatePasteName(targetDirNode, dragNode.label, dragNode.key);
+  const name = validatePasteName(targetDirNode, dragNode.label, sourceKey);
   if (!name) return;
 
   try {
@@ -792,13 +840,13 @@ async function handleDrop(info: TreeDropInfo) {
     const moved =
       sameDirectory && sameName
         ? dragNode.fsEntry
-        : await Fs.move(dragNode.fsEntry, targetFs, moveOptions);
+        : await moveExplorerEntry(currentRootEntry.value, dragNode.fsEntry, targetFs, moveOptions);
     const newPath =
       moved.path ?? dragNode.path ?? joinPaths(targetDirNode.path ?? targetDirNode.label, name);
-    const removed = extractNode(dragNode.key);
+    const removed = extractNode(sourceKey);
     const movingNode = removed?.node ?? null;
     if (!movingNode) return;
-    rebaseNodePaths(movingNode, dragNode.key, newPath, moved, name);
+    rebaseNodePaths(movingNode, sourceKey, newPath, moved, name);
 
     const parentList =
       info.dropPosition === 'inside'
@@ -814,16 +862,19 @@ async function handleDrop(info: TreeDropInfo) {
       }
     }
     parentList.splice(insertIndex, 0, movingNode);
-    remapKeyList(expandedKeys.value, dragNode.key, newPath);
-    remapKeyList(selectedKeys.value, dragNode.key, newPath);
-    updateOpenFilesAfterMove(dragNode.key, newPath, movingNode.type);
+    const root = currentRootEntry.value;
+    if (root) await persistExplorerOrder(root, targetDirNode.path ?? targetDirNode.key, parentList.map(child => child.path ?? child.key));
+    remapKeyList(expandedKeys.value, sourceKey, newPath);
+    remapKeyList(selectedKeys.value, sourceKey, newPath);
+    await updateOpenFilesAfterMove(sourceKey, newPath, movingNode.type);
     if (info.dropPosition === 'inside' && !expandedKeys.value.includes(targetDirNode.key)) {
       expandedKeys.value.push(targetDirNode.key);
     }
     selectedKeys.value = [movingNode.key];
   } catch (e) {
     console.error('拖拽移动失败', e);
-    window.alert('移动失败: ' + (e as Error).message);
+    window.alert('移动或排序失败: ' + (e as Error).message);
+    await refreshExplorerTree();
   }
 }
 
@@ -845,16 +896,11 @@ async function createSiblingOrChild(type: ExplorerNode['type']) {
   const parentList = ensureChildren(parentDirNode);
 
   try {
-    let created: FsEntry;
-    if (type === 'folder') {
-      const dirFs = parentDirNode.fsEntry;
-      if (!dirFs || dirFs.kind !== 'directory') throw new Error('缺少目标目录');
-      created = await Fs.mkdir(dirFs, trimmedName);
-    } else {
-      const dirFs = parentDirNode.fsEntry;
-      if (!dirFs || dirFs.kind !== 'directory') throw new Error('缺少目标目录');
-      created = await Fs.writeText(dirFs, trimmedName, '');
-    }
+    const dirFs = parentDirNode.fsEntry;
+    if (!dirFs || dirFs.kind !== 'directory') throw new Error('缺少目标目录');
+    const root = currentRootEntry.value;
+    if (!root) throw new Error('请先打开工作区');
+    const created = (await performCodeWorkspaceFileGesture({ kind: 'create', root, source: workspaceRelativePath(root, `${dirFs.path}/${trimmedName}`), ...(type === 'folder' ? { directory: true } : {}) }))!;
 
     const newPath =
       created.path ?? joinPaths(parentDirNode.path ?? parentDirNode.label, trimmedName);
@@ -925,154 +971,36 @@ function handleSelect(keys: Array<string | number>) {
   }
 }
 
+async function activateWorkspaceEntry(rootEntry: FsEntry, assert: () => void) {
+  ++workspaceOpenRevision;
+  const treeEntries = await Fs.buildTree(rootEntry);
+  const identity = await getLocalWorkspaceIdentity(rootEntry);
+  assert();
+  const rootKey = rootEntry.path ?? rootEntry.name;
+  explorerData.value = [{ key: rootKey, label: rootEntry.name, type: 'folder', path: rootKey,
+    fsEntry: rootEntry, children: convertFsTreeToExplorer(treeEntries, rootKey, rootEntry),
+    ...(rootEntry.webHandle ? { handle: rootEntry.webHandle as FileSystemDirectoryHandle } : {}),
+  }];
+  expandedKeys.value = [rootKey]; selectedKeys.value = []; contextMenu.node = null;
+  setRootHandle(rootEntry.webHandle?.kind === 'directory' ? rootEntry.webHandle : null);
+  await switchWorkspace(identity, rootEntry.path ?? rootKey, rootEntry.capDirectory, rootEntry);
+  currentRootEntry.value = rootEntry;
+  await persistLastWorkspace(rootEntry);
+  await restartWatcher();
+}
+
 async function pickWorkspace() {
-  const platform = Fs.getPlatform();
-  if (platform === 'capacitor') {
-    try {
-      // 确保已获得必要权限
-      console.log('开始确保权限...');
-      await Fs.ensureMobilePermissions();
-
-      // 使用统一的 Fs.pickDirectory API
-      console.log('开始选择目录...');
-      const rootEntry = await Fs.pickDirectory();
-      console.log('选择目录结果:', rootEntry);
-
-      const treeEntries = await Fs.buildTree(rootEntry);
-      console.log('构建文件树完成，条目数:', treeEntries.length);
-
-      const rootNode: ExplorerNode = {
-        key: rootEntry.path ?? rootEntry.name,
-        label: rootEntry.name,
-        type: 'folder',
-        path: rootEntry.path ?? rootEntry.name,
-        fsEntry: rootEntry,
-        children: convertFsTreeToExplorer(treeEntries, rootEntry.path ?? rootEntry.name),
-      };
-      explorerData.value = [rootNode];
-      expandedKeys.value = [rootNode.key];
-      selectedKeys.value = [];
-      contextMenu.node = null;
-      currentRootEntry.value = rootEntry;
-      await restartWatcher();
-      await persistLastWorkspace(rootEntry);
-      await switchWorkspace(rootNode.key, rootEntry.path ?? rootNode.key, rootEntry.capDirectory);
-      return;
-    } catch (error) {
-      console.error('选择目录失败:', error);
-
-      // 处理用户取消的情况
-      if (error instanceof Error && error.message.includes('用户取消选择')) {
-        console.log('用户取消了目录选择');
-        return;
-      }
-
-      // 处理权限问题
-      if (error instanceof Error && error.message.includes('permission')) {
-        window.alert('❌ 需要文件访问权限\n\n请在应用设置中授予存储权限');
-        return;
-      }
-
-      // 显示详细的错误信息，包含调试信息
-      let debugInfo = '';
-      try {
-        const platform = Fs.getPlatform();
-        debugInfo = `\n\n📱 平台信息：${platform}`;
-        debugInfo += `\n📱 错误类型：${error instanceof Error ? error.constructor.name : 'Error'}`;
-        debugInfo += `\n📱 错误信息：${error instanceof Error ? error.message : String(error)}`;
-        debugInfo += `\n📱 错误堆栈：${error instanceof Error ? error.stack || '无堆栈信息' : '无堆栈信息'}`;
-
-        if (platform === 'capacitor') {
-          debugInfo += `\n📱 是否在 Capacitor 应用中：是`;
-          if (typeof window !== 'undefined' && window.Capacitor?.getPlatform) {
-            const capacitorPlatform = window.Capacitor.getPlatform();
-            debugInfo += `\n📱 Capacitor 平台：${capacitorPlatform}`;
-          }
-        } else {
-          debugInfo += `\n📱 是否在 Capacitor 应用中：否`;
-        }
-
-        debugInfo += `\n📱 用户代理：${navigator.userAgent || '未知'}`;
-        debugInfo += `\n\n💡 请将此错误信息截图并提供给开发者`;
-      } catch (e) {
-        debugInfo = `\n\n无法获取调试信息：${e instanceof Error ? e.message : String(e)}`;
-      }
-
-      window.alert(`❌ 选择目录失败${debugInfo}`);
-      return;
-    }
-  }
-  try {
-    const rootEntry = await Fs.pickDirectory();
-    if (
-      rootEntry.webHandle &&
-      (rootEntry.webHandle as FileSystemDirectoryHandle).kind === 'directory'
-    ) {
-      setRootHandle(rootEntry.webHandle as FileSystemDirectoryHandle);
-    }
-    const treeEntries = await Fs.buildTree(rootEntry);
-    const rootNode: ExplorerNode = {
-      key: rootEntry.path ?? rootEntry.name,
-      label: rootEntry.name,
-      type: 'folder',
-      ...(rootEntry.webHandle ? { handle: rootEntry.webHandle as FileSystemDirectoryHandle } : {}),
-      path: rootEntry.path ?? rootEntry.name,
-      fsEntry: rootEntry,
-      children: convertFsTreeToExplorer(treeEntries, rootEntry.path ?? rootEntry.name),
-    };
-    explorerData.value = [rootNode];
-    expandedKeys.value = [rootNode.key];
-    selectedKeys.value = [];
-    contextMenu.node = null;
-    currentRootEntry.value = rootEntry;
-    await restartWatcher();
-    await persistLastWorkspace(rootEntry);
-    await switchWorkspace(rootNode.key, rootEntry.path ?? rootNode.key, rootEntry.capDirectory);
-  } catch (error) {
-    const errorMessage = (error as Error)?.message;
-    if (
-      errorMessage?.includes('文件系统访问不可用') ||
-      errorMessage?.includes('File System Access')
-    ) {
-      // 使用新的详细错误信息，直接显示给用户
-      window.alert(errorMessage);
-      return;
-    }
-    if ((error as DOMException)?.name !== 'AbortError') {
-      console.error('选择目录失败', error);
-      // 对于其他错误，显示简化的提示
-      window.alert('❌ 选择目录失败\n\n请检查权限设置或重试');
-    }
-  }
+  try { await pickCodeWorkspace(); }
+  catch (error) { window.alert(error instanceof Error ? error.message : String(error)); }
 }
 
 async function openPrivateWorkspace() {
   if (!isCapacitor) return;
   try {
     await Fs.ensureMobilePermissions();
-    const rootEntry = await Fs.getPrivateWorkspaceRoot();
-    const treeEntries = await Fs.buildTree(rootEntry);
-    const rootKey = rootEntry.path ?? rootEntry.name;
-    const rootNode: ExplorerNode = {
-      key: rootKey,
-      label: '应用工作区',
-      type: 'folder',
-      path: rootKey,
-      fsEntry: rootEntry,
-      children: convertFsTreeToExplorer(treeEntries, rootKey),
-    };
-    explorerData.value = [rootNode];
-    expandedKeys.value = [rootNode.key];
-    selectedKeys.value = [];
-    contextMenu.node = null;
-    currentRootEntry.value = rootEntry;
-    await restartWatcher();
-    await persistLastWorkspace(rootEntry);
-    await switchWorkspace(rootNode.key, rootEntry.path ?? rootNode.key, rootEntry.capDirectory);
-  } catch (error) {
-    console.error('打开私有工作区失败', error);
-    window.alert('❌ 无法打开应用私有工作区\n\n请确认已授权存储权限后重试');
-  }
+    const uri = await registerCodeWorkspaceLocation(await Fs.getPrivateWorkspaceRoot());
+    await openCodeWorkspace(uri);
+  } catch (error) { window.alert(error instanceof Error ? error.message : String(error)); }
 }
 
 // async function handleCapRootSelect(key: string) {
@@ -1108,6 +1036,7 @@ async function openPrivateWorkspace() {
 function convertFsTreeToExplorer(
   entries: Array<FsEntry & { children?: FsEntry[] }>,
   basePath: string,
+  targetRoot: FsEntry | null = currentRootEntry.value,
 ): ExplorerNode[] {
   const nodes: ExplorerNode[] = [];
   for (const e of entries) {
@@ -1120,7 +1049,7 @@ function convertFsTreeToExplorer(
         ...(e.webHandle ? { handle: e.webHandle as FileSystemDirectoryHandle } : {}),
         path: currentPath,
         fsEntry: e,
-        children: convertFsTreeToExplorer(e.children ?? [], currentPath),
+        children: convertFsTreeToExplorer(e.children ?? [], currentPath, targetRoot),
       });
     } else {
       nodes.push({
@@ -1133,7 +1062,8 @@ function convertFsTreeToExplorer(
       });
     }
   }
-  return nodes;
+  const root = targetRoot;
+  return root ? sortExplorerEntries(root, basePath, nodes, node => ({ path: node.path ?? node.key, name: node.label, kind: node.type === 'folder' ? 'directory' : 'file' })) : nodes;
 }
 
 function basename(p: string): string {
@@ -1290,6 +1220,12 @@ async function openFile(node: ExplorerNode) {
   }
 }
 
+async function moveExplorerEntry(root: FsEntry | null, entry: FsEntry, target: FsEntry, options: { newName?: string; sourceParent?: FsEntry }) {
+  if (!root) throw new Error('请先打开工作区');
+  return (await performCodeWorkspaceFileGesture({ kind: 'rename', root, source: workspaceRelativePath(root, entry.path!),
+    target: workspaceRelativePath(root, `${target.path}/${options.newName || entry.name}`) }))!;
+}
+
 async function renameNode(target: ExplorerNode) {
   if (!target.fsEntry) return;
   const parent = findParentNode(target.key);
@@ -1306,7 +1242,7 @@ async function renameNode(target: ExplorerNode) {
   }
 
   try {
-    const updatedEntry = await Fs.move(target.fsEntry, parentFs, {
+    const updatedEntry = await moveExplorerEntry(currentRootEntry.value, target.fsEntry, parentFs, {
       newName: name,
       sourceParent: parentFs,
     });
@@ -1315,7 +1251,7 @@ async function renameNode(target: ExplorerNode) {
     rebaseNodePaths(target, oldKey, newPath, updatedEntry, name);
     remapKeyList(expandedKeys.value, oldKey, newPath);
     remapKeyList(selectedKeys.value, oldKey, newPath);
-    updateOpenFilesAfterMove(oldKey, newPath, target.type);
+    await updateOpenFilesAfterMove(oldKey, newPath, target.type);
   } catch (e) {
     console.error('重命名失败', e);
     window.alert('重命名失败: ' + (e as Error).message);
@@ -1333,7 +1269,9 @@ async function deleteNode(target: ExplorerNode) {
   const confirmed = window.confirm(`确认删除「${target.label}」吗？`);
   if (!confirmed) return;
   try {
-    await Fs.remove(target.fsEntry, parentFs);
+    const root = currentRootEntry.value;
+    if (!root) throw new Error('请先打开工作区');
+    await performCodeWorkspaceFileGesture({ kind: 'delete', root, source: workspaceRelativePath(root, target.fsEntry.path!), recursive: true });
     extractNode(target.key);
     closeOpenFilesUnder(target.key, target.type);
     if (clipboard.item && clipboard.item.path === target.path) {
@@ -1408,7 +1346,7 @@ function rebaseNodePaths(
   }
 }
 
-function updateOpenFilesAfterMove(oldBase: string, newBase: string, type: ExplorerNode['type']) {
+async function updateOpenFilesAfterMove(oldBase: string, newBase: string, type: ExplorerNode['type']) {
   const isDir = type === 'folder';
   const normalizedOld = normalizePathForCompare(oldBase);
 
@@ -1419,6 +1357,13 @@ function updateOpenFilesAfterMove(oldBase: string, newBase: string, type: Explor
       if (nextPath) {
         file.path = nextPath;
         file.name = nextPath.split(/[/\\]+/u).pop() || file.name;
+        if (file.workspaceRoot) {
+          const entry = await resolveProjectEntry(file.workspaceRoot, workspaceRelativePath(file.workspaceRoot, nextPath));
+          if (entry) {
+            file.fsEntry = entry;
+            file.handle = entry.webHandle?.kind === 'file' ? entry.webHandle : null;
+          }
+        }
       }
     }
   }
@@ -1521,7 +1466,7 @@ async function pasteInto(target?: ExplorerNode | null) {
           ? payload.parentEntry
           : findParentNode(oldPath ?? '')?.fsEntry;
       const moveOptions = sourceParent ? { newName: name, sourceParent } : { newName: name };
-      const moved = await Fs.move(payload.entry, dirNode.fsEntry, moveOptions);
+      const moved = await moveExplorerEntry(currentRootEntry.value, payload.entry, dirNode.fsEntry, moveOptions);
       const newPath = moved.path ?? joinPaths(dirNode.path ?? dirNode.label, name);
       const extracted = oldPath ? extractNode(oldPath) : null;
       const movedNode = extracted?.node ?? null;
@@ -1529,7 +1474,7 @@ async function pasteInto(target?: ExplorerNode | null) {
         rebaseNodePaths(movedNode, oldPath ?? movedNode.key, newPath, moved, name);
         ensureChildren(dirNode).push(movedNode);
         if (oldPath) {
-          updateOpenFilesAfterMove(oldPath, newPath, movedNode.type);
+          await updateOpenFilesAfterMove(oldPath, newPath, movedNode.type);
         }
         if (oldPath) {
           remapKeyList(expandedKeys.value, oldPath, newPath);
@@ -1560,7 +1505,10 @@ async function pasteInto(target?: ExplorerNode | null) {
       }
       clipboard.item = null;
     } else {
-      const created = await Fs.copy(payload.entry, dirNode.fsEntry, { newName: name });
+      const root = currentRootEntry.value;
+      if (!root) throw new Error('请先打开工作区');
+      const created = (await performCodeWorkspaceFileGesture({ kind: 'copy', root, source: workspaceRelativePath(root, payload.entry.path!),
+        target: workspaceRelativePath(root, `${dirNode.fsEntry.path}/${name}`) }))!;
       const newPath = created.path ?? joinPaths(dirNode.path ?? dirNode.label, name);
       const children =
         payload.type === 'folder'
@@ -1644,6 +1592,13 @@ async function handleMenuSelect(key: string) {
   if (!node && key !== 'new-file' && key !== 'new-folder') return;
 
   switch (key) {
+    case 'open-with':
+      contextMenu.show = false;
+      if (node?.type === 'file') {
+        try { await commands.executeCommand('explorer.openWith', Uri.file(node.fsEntry?.path ?? node.path ?? node.key)); }
+        catch (error) { window.alert('打开失败: ' + (error as Error).message); }
+      }
+      break;
     case 'new-file':
       void createSiblingOrChild('file');
       break;
@@ -1668,6 +1623,14 @@ async function handleMenuSelect(key: string) {
     case 'info':
       if (node) await showProperties(node);
       break;
+    case 'extension-order': {
+      const target = node?.type === 'folder' ? node : node ? findParentNode(node.key) : explorerData.value[0];
+      if (target && currentRootEntry.value) {
+        try { await explorerOrderMenu(currentRootEntry.value, target.path ?? target.key)?.run(); }
+        catch (error) { window.alert(String(error)); }
+      }
+      break;
+    }
     default:
       break;
   }
@@ -1952,68 +1915,68 @@ function showCompatibilityHelp() {
 
 /* 浅色模式适配 */
 .theme-light :deep(.tree-scroll .n-tree) {
-  --n-node-color-hover: rgba(37, 99, 235, 0.08);
-  --n-node-color-pressed: rgba(37, 99, 235, 0.12);
-  --n-node-color-active: rgba(37, 99, 235, 0.1);
-  --n-node-text-color: #1f2937;
-  --n-node-text-color-disabled: #9ca3af;
-  --n-node-text-color-active: #1f2937;
+  --n-node-color-hover: var(--vscode-list-hoverBackground, rgba(37, 99, 235, 0.08));
+  --n-node-color-pressed: var(--vscode-list-activeSelectionBackground, rgba(37, 99, 235, 0.12));
+  --n-node-color-active: var(--vscode-list-activeSelectionBackground, rgba(37, 99, 235, 0.1));
+  --n-node-text-color: var(--vscode-sideBar-foreground, var(--vscode-text));
+  --n-node-text-color-disabled: var(--vscode-muted);
+  --n-node-text-color-active: var(--vscode-list-activeSelectionForeground, var(--vscode-text));
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-wrapper:hover) {
-  background: rgba(37, 99, 235, 0.08) !important;
-  color: #1f2937;
+  background: var(--vscode-list-hoverBackground, rgba(37, 99, 235, 0.08)) !important;
+  color: var(--vscode-sideBar-foreground, var(--vscode-text));
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-wrapper .n-tree-node--selected) {
-  background: rgba(37, 99, 235, 0.15) !important;
-  color: #1f2937 !important;
+  background: var(--vscode-list-activeSelectionBackground, rgba(37, 99, 235, 0.15)) !important;
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-text)) !important;
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-content) {
-  color: #1f2937;
+  color: var(--vscode-sideBar-foreground, var(--vscode-text));
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-content:hover) {
-  color: #1f2937;
+  color: var(--vscode-sideBar-foreground, var(--vscode-text));
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node--selected .n-tree-node-content) {
-  color: #1f2937 !important;
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-text)) !important;
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-content .n-tree-node-content__text) {
-  color: #1f2937;
+  color: var(--vscode-sideBar-foreground, var(--vscode-text));
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-switcher) {
-  color: #6b7280;
+  color: var(--vscode-muted);
 }
 
 .theme-light :deep(.tree-scroll .n-tree-node-content .n-tree-node-content__prefix) {
-  color: #6b7280;
+  color: var(--vscode-muted);
 }
 
 .theme-light
   :deep(.tree-scroll .n-tree-node--selected .n-tree-node-content .n-tree-node-content__prefix),
 .theme-light :deep(.tree-scroll .n-tree-node-content:hover .n-tree-node-content__prefix) {
-  color: #1f2937;
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-text));
 }
 
 .theme-light .opened-close:hover {
-  background: rgba(37, 99, 235, 0.1);
-  color: #1f2937;
+  background: var(--vscode-list-hoverBackground, rgba(37, 99, 235, 0.1));
+  color: var(--vscode-text);
 }
 
 .theme-light :deep(.opened-close) {
   background: rgba(0, 0, 0, 0.02);
-  color: #1f2937;
+  color: var(--vscode-text);
 }
 
 .theme-light :deep(.opened-close:hover) {
-  background: rgba(37, 99, 235, 0.1);
-  border-color: rgba(37, 99, 235, 0.3);
-  color: #1f2937;
+  background: var(--vscode-list-hoverBackground, rgba(37, 99, 235, 0.1));
+  border-color: var(--vscode-border);
+  color: var(--vscode-text);
 }
 
 .theme-light .opened-dot.dirty {
@@ -2054,7 +2017,7 @@ function showCompatibilityHelp() {
 }
 
 .theme-light .prop-value {
-  color: #111827;
+  color: var(--vscode-foreground, var(--vscode-text));
 }
 
 .prop-path {

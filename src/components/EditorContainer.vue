@@ -1,9 +1,5 @@
 <template>
-  <div
-    ref="containerRef"
-    class="editor-container"
-    :style="{ height: adjustedHeight + 'px', overflow: 'auto' }"
-  >
+  <div class="editor-container">
     <!-- 内联确认对话框：二级匹配确认 -->
     <div v-if="pendingSecondaryConfirm" class="inline-confirm">
       <div class="inline-confirm-content">
@@ -38,7 +34,7 @@
               type="radio"
               :value="editor.id"
               v-model="pendingEditorChoice.selectedId"
-              name="editor-choice"
+              :name="`editor-choice-${file.editorInstanceId ?? file.uid}`"
             />
             <span class="editor-option-label">{{ editor.name }}</span>
             <span v-if="editor.description" class="editor-option-desc">{{
@@ -72,21 +68,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, onActivated, nextTick } from 'vue';
+import { ref, computed, watch } from 'vue';
 import type { OpenFile } from 'src/stores/workspace';
-import { useWorkspaceStore } from 'src/stores/workspace';
 import { editorRegistry } from 'src/types/editorProvider';
 import type { EditorProvider } from 'src/types/editorProvider';
-import type { ImageViewState, EditorViewState } from 'src/types/editorState';
+import type { ImageViewState, EditorViewState, DocumentContentChange } from 'src/types/editorState';
 
 const props = defineProps<{
   file: OpenFile;
 }>();
 
-const { setActiveEditorId } = useWorkspaceStore();
-
 const emit = defineEmits<{
-  'update:content': [content: string];
+  'update:content': [content: string, changes?: readonly DocumentContentChange[]];
   'update:viewState': [state: EditorViewState];
   'update:imageState': [state: ImageViewState];
 }>();
@@ -145,62 +138,6 @@ function cancelEditorChoice() {
   }
 }
 
-// 计算容器高度
-const computedHeight = ref(0);
-const keyboardHeight = ref(0);
-const containerRef = ref<HTMLElement | null>(null);
-
-// 监听键盘高度变化
-onMounted(() => {
-  const updateKeyboardHeight = () => {
-    const value = getComputedStyle(document.documentElement)
-      .getPropertyValue('--keyboard-inset-height')
-      .trim();
-    keyboardHeight.value = parseInt(value) || 0;
-  };
-
-  updateKeyboardHeight();
-  // 定期检查键盘高度变化
-  const interval = setInterval(updateKeyboardHeight, 100);
-
-  onUnmounted(() => {
-    clearInterval(interval);
-  });
-});
-
-// 调整后的高度（减去键盘高度）
-const adjustedHeight = computed(() => {
-  return Math.max(0, computedHeight.value - keyboardHeight.value);
-});
-
-// 计算并更新容器高度
-function updateContainerHeight() {
-  // 防止无限循环
-  if (isUpdatingHeight || !containerRef.value) {
-    return;
-  }
-
-  isUpdatingHeight = true;
-
-  try {
-    const parent = containerRef.value.parentElement;
-    if (parent) {
-      // 使用 clientHeight 精准获取父容器的内部可用高度
-      const newHeight = parent.clientHeight;
-
-      // 只有高度真正变化时才更新
-      if (Math.abs(computedHeight.value - newHeight) > 1) {
-        computedHeight.value = newHeight;
-      }
-    }
-  } finally {
-    // 使用 requestAnimationFrame 确保异步更新
-    requestAnimationFrame(() => {
-      isUpdatingHeight = false;
-    });
-  }
-}
-
 // 获取所有支持该文件的编辑器
 const compatibleEditors = computed(() => {
   return editorRegistry.getCompatibleEditors(props.file);
@@ -214,6 +151,13 @@ function getFileExtension(fileName: string): string {
 
 // 选择编辑器
 function selectEditor() {
+  const requested = props.file.editorMode && editorRegistry.getEditorById(props.file.editorMode);
+  if (requested && editorRegistry.getCompatibleEditors(props.file, true).includes(requested)) {
+    selectedEditor.value = requested;
+    pendingEditorChoice.value = null;
+    pendingSecondaryConfirm.value = null;
+    return;
+  }
   const primaryEditors = compatibleEditors.value;
 
   // 首先检查是否有一级匹配
@@ -282,8 +226,8 @@ function checkSecondaryEditors() {
   };
 }
 
-function handleContentUpdate(content: string) {
-  emit('update:content', content);
+function handleContentUpdate(content: string, changes?: readonly DocumentContentChange[]) {
+  emit('update:content', content, changes);
 }
 
 function handleViewStateUpdate(state: EditorViewState) {
@@ -305,7 +249,7 @@ watch(
 
 // 监听编辑器模式变化,重新选择编辑器
 watch(
-  () => props.file.editorMode,
+  () => [props.file.editorMode, editorRegistry.revision.value],
   () => {
     selectEditor();
   },
@@ -316,59 +260,18 @@ watch(
   selectedEditor,
   (newEditor) => {
     if (newEditor && props.file.path) {
-      setActiveEditorId(props.file.path, newEditor.id);
+      const file = props.file;
+      file.activeEditorId = newEditor.id;
     }
   },
   { immediate: true },
 );
-
-// 生命周期钩子
-let resizeObserver: ResizeObserver | null = null;
-let isUpdatingHeight = false;
-
-onMounted(async () => {
-  // 初始化高度
-  await nextTick();
-  updateContainerHeight();
-
-  // 监听父容器大小变化
-  if (containerRef.value && containerRef.value.parentElement) {
-    resizeObserver = new ResizeObserver(() => {
-      updateContainerHeight();
-    });
-    resizeObserver.observe(containerRef.value.parentElement);
-  }
-
-  // 监听窗口大小变化
-  window.addEventListener('resize', updateContainerHeight);
-});
-
-// 处理 keep-alive 激活时的高度重新计算
-onActivated(async () => {
-  // 从 keep-alive 缓存恢复时，重新计算高度
-  await nextTick();
-  updateContainerHeight();
-
-  // 如果高度仍然为 0，延迟再次尝试（处理父容器动画/过渡的情况）
-  if (computedHeight.value === 0) {
-    setTimeout(() => {
-      updateContainerHeight();
-    }, 50);
-  }
-});
-
-onUnmounted(() => {
-  if (resizeObserver) {
-    resizeObserver.disconnect();
-    resizeObserver = null;
-  }
-  window.removeEventListener('resize', updateContainerHeight);
-  isUpdatingHeight = false;
-});
 </script>
 
 <style scoped>
 .editor-container {
+  flex: 1;
+  min-height: 0;
   width: 100%;
   height: 100%;
   position: relative;

@@ -302,7 +302,11 @@ async function openSettingsJson() {
             );
           }
           if (parsed.theme) {
-            settingsStore.setThemeMode(parsed.theme.mode ?? 'auto');
+            if (parsed.theme.colorTheme) {
+              settingsStore.setColorTheme(parsed.theme.colorTheme);
+            } else {
+              settingsStore.setThemeMode(parsed.theme.mode ?? 'auto');
+            }
           }
           if (parsed.editor) {
             settingsStore.setEditorFontSize(parsed.editor.fontSize ?? 14);

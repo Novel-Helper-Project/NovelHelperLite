@@ -19,6 +19,7 @@
         >
           关于
         </button>
+        <button class="tab-btn" :class="{ active: activeTab === 'code' }" type="button" @click="activeTab = 'code'">扩展设置</button>
       </div>
     </div>
 
@@ -85,6 +86,28 @@
             选择应用的显示主题。"跟随系统"会根据操作系统的深色/浅色模式自动切换。
           </p>
         </div>
+        <div class="setting-item">
+          <label class="setting-label">VS Code 颜色主题</label>
+          <div class="control-group">
+            <select
+              v-model="selectedColorTheme"
+              class="text-input"
+              @change="onColorThemeChange"
+            >
+              <option value="auto">跟随系统 (Auto)</option>
+              <option v-for="theme in availableThemes" :key="theme.id" :value="theme.id">
+                {{ theme.label }}
+              </option>
+            </select>
+            <button type="button" class="reset-btn" @click="importVsCodeTheme">
+              <span class="material-icons">upload_file</span>
+              导入主题 JSON
+            </button>
+          </div>
+          <p class="setting-desc">
+            支持内置深色、浅色、护眼和高对比度主题，也可导入标准 VS Code 颜色主题 JSON 文件，编辑器、侧栏与 Webview 会实时同步生效。
+          </p>
+        </div>
       </div>
 
       <!-- 编辑器设置 -->
@@ -108,7 +131,7 @@
           <p class="setting-desc">编辑器文字的显示大小。</p>
         </div>
         <div class="setting-item">
-          <label class="setting-label">字体族列</label>
+          <label class="setting-label">字体</label>
           <div class="control-group">
             <input
               type="text"
@@ -232,6 +255,7 @@
       </div>
     </div>
 
+    <CodeSettings v-else-if="activeTab === 'code'" />
     <AboutCard v-else :version="appVersion" />
   </div>
 </template>
@@ -239,7 +263,10 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue';
 import { useSettingsStore } from 'src/stores/settings';
+import { listColorThemes, type CodeThemeDefinition } from 'src/services/codeThemeService';
+import { commands } from 'src/services/codeApi';
 import AboutCard from './AboutCard.vue';
+import CodeSettings from './CodeSettings.vue';
 
 const settingsStore = useSettingsStore();
 
@@ -250,6 +277,7 @@ const localSettings = ref({
   },
   theme: {
     mode: 'auto' as 'light' | 'dark' | 'auto',
+    colorTheme: 'auto',
   },
   editor: {
     fontSize: 14,
@@ -267,23 +295,37 @@ const localSettings = ref({
   },
 });
 
-const activeTab = ref<'settings' | 'about'>('settings');
+const activeTab = ref<'settings' | 'about' | 'code'>('settings');
 const appVersion =
   (import.meta.env.VITE_APP_VERSION as string | undefined) ||
   (import.meta.env.PACKAGE_VERSION as string | undefined) ||
   '未设置';
 
+const availableThemes = ref<CodeThemeDefinition[]>(listColorThemes());
+const selectedColorTheme = ref<string>(settingsStore.theme.colorTheme);
+
 // 初始化设置
 onMounted(() => {
   Object.assign(localSettings.value, settingsStore.$state);
+  availableThemes.value = listColorThemes();
+  selectedColorTheme.value = settingsStore.theme.colorTheme;
 });
+
+watch(
+  () => settingsStore.theme.colorTheme,
+  (next) => {
+    selectedColorTheme.value = next;
+    localSettings.value.theme.colorTheme = next;
+    localSettings.value.theme.mode = settingsStore.theme.mode;
+    availableThemes.value = listColorThemes();
+  },
+);
 
 // 监听设置变化并同步到 store
 watch(
   localSettings.value,
   (newSettings) => {
     settingsStore.setImageViewingShowPinchCenter(newSettings.imageViewing.showPinchCenter);
-    settingsStore.setThemeMode(newSettings.theme.mode);
     settingsStore.setEditorFontSize(newSettings.editor.fontSize);
     settingsStore.setEditorFontFamily(newSettings.editor.fontFamily);
     settingsStore.setEditorTabSize(newSettings.editor.tabSize);
@@ -299,6 +341,18 @@ function onShowPinchCenterChange() {
 
 function onThemeModeChange() {
   settingsStore.setThemeMode(localSettings.value.theme.mode);
+  selectedColorTheme.value = settingsStore.theme.colorTheme;
+}
+
+function onColorThemeChange() {
+  settingsStore.setColorTheme(selectedColorTheme.value);
+  localSettings.value.theme.mode = settingsStore.theme.mode;
+}
+
+async function importVsCodeTheme() {
+  await commands.executeCommand('workbench.action.importColorTheme');
+  availableThemes.value = listColorThemes();
+  selectedColorTheme.value = settingsStore.theme.colorTheme;
 }
 
 function onEditorFontSizeChange() {
