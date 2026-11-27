@@ -132,8 +132,9 @@ button:focus-visible {
   outline: 1px solid currentColor;
   outline-offset: -1px;
 }
-
-:global(html.mobile-keyboard-open) .code-status-bar {
+</style>
+<style>
+html.mobile-keyboard-open .code-status-bar {
   display: none;
 }
 </style>

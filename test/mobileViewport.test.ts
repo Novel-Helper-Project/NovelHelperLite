@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   computeCompletionPopupLayout,
@@ -155,6 +157,15 @@ describe('mobileViewport & IME completion layout', () => {
     expect(bottomLayout.mode).toBe('floating');
     expect(bottomLayout.flipUp).toBe(true);
     expect(Number.parseInt(bottomLayout.style.left!, 10)).toBeLessThanOrEqual(1280 - 620 - 8);
+  });
+
+  it('never uses scoped :global(html.mobile-keyboard-open) descendant selectors that hide <html>', () => {
+    const source = readFileSync(
+      resolve(__dirname, '../src/components/CodeStatusBar.vue'),
+      'utf8',
+    );
+    expect(source).not.toMatch(/:global\([^)]*mobile-keyboard-open[^)]*\)\s+\S/);
+    expect(source).toMatch(/<style>\s*html\.mobile-keyboard-open\s+\.code-status-bar\s*\{/);
   });
 });
 
