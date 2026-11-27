@@ -10,7 +10,7 @@ import { claimWritingActivity, writingStatsCommitted } from './writingActivityOw
 import { withWorkspaceMutation } from 'src/services/workspaceMutation';
 import { readProjectText } from 'src/services/projectCompatibility';
 import ignore from 'ignore';
-import { toRaw } from 'vue';
+import { toRaw, watch } from 'vue';
 import { AnhWritingCounter } from './writingCount';
 import {
   addIgnoreContent,
@@ -26,21 +26,41 @@ export function createAnhWritingStatsHost(): LiteWritingStatsHost {
   const counter = new AnhWritingCounter();
   let activePath: string | undefined, focused = true;
   const identities = new WeakMap<vscode.TextDocument, { uid: number; path: string }>();
+  const rawRoot = root ? toRaw(root) : null;
+  const sameRoot = (candidate: unknown) => !!rawRoot && toRaw(candidate) === rawRoot;
   // Capture identities before close/root-switch removes the open store records.
-  const knownFiles = new Map(store.state.openFiles.filter(file => file.workspaceRoot === root).map(file => [file.path, file.uid]));
+  const knownFiles = new Map<string, number>();
+  const syncKnownFiles = () => {
+    for (const file of store.state.openFiles) {
+      if (sameRoot(file.workspaceRoot)) {
+        knownFiles.set(file.path, file.uid);
+        knownFiles.set(normalize(file.path), file.uid);
+      }
+    }
+  };
+  const normalize = (path: string) => path.replace(/\\/g, '/');
+  syncKnownFiles();
+  const stopOpenFilesWatch = watch(
+    () => store.state.openFiles.map(file => `${file.uid}:${file.path}`),
+    syncKnownFiles,
+  );
   const ignoredPaths = new Set<string>();
   const enqueuedSessions = new WeakSet<WritingSessionInterval>();
-  const normalize = (path: string) => path.replace(/\\/g, '/');
   const claim = root ? claimWritingActivity(root, path => {
     const cfg = codeConfiguration.getConfiguration('AndreaNovelHelper', { root });
-    return !disposed && focused && normalize(path) === activePath && store.state.rootEntry === root && store.state.workspaceId === id
+    return !disposed && focused && normalize(path) === activePath && sameRoot(store.state.rootEntry) && store.state.workspaceId === id
       && !ignoredPaths.has(normalize(path)) && !cfg.get('workspaceDisabled', false);
   }) : undefined;
   const remember = (document: vscode.TextDocument) => {
-    const file = store.state.openFiles.find(file => file.path === document.fileName && file.workspaceRoot === root);
+    const normalizedName = normalize(document.fileName);
+    const file = store.state.openFiles.find(
+      item => (item.path === document.fileName || normalize(item.path) === normalizedName) && sameRoot(item.workspaceRoot),
+    );
     const known = identities.get(document);
-    const uid = file?.uid ?? known?.uid ?? knownFiles.get(document.fileName);
+    const uid = file?.uid ?? known?.uid ?? knownFiles.get(document.fileName) ?? knownFiles.get(normalizedName);
     if (!root || uid === undefined) throw new Error('写作统计文档身份不可用');
+    knownFiles.set(document.fileName, uid);
+    knownFiles.set(normalizedName, uid);
     const identity = { uid, path: workspaceRelativePath(root, document.fileName) };
     identities.set(document, identity);
     return identity;
@@ -120,6 +140,7 @@ export function createAnhWritingStatsHost(): LiteWritingStatsHost {
     },
     async readStats(document) {
       const path = pathFor(document);
+      try { remember(document); } catch { /* ignore non-workspace/transient docs during read */ }
       if (await ignored(document))
         return {
           totalMillis: 0,
@@ -178,6 +199,7 @@ export function createAnhWritingStatsHost(): LiteWritingStatsHost {
     },
     dispose() {
       disposed = true;
+      stopOpenFilesWatch();
       counter.dispose();
       claim?.dispose();
     },

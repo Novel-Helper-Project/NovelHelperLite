@@ -51,14 +51,16 @@
           placeholder="HTTPS Token"
           autocomplete="off"
         />
-        <label class="scm-field-label" for="git-clone-proxy">CORS 代理 URL（可选，非 GitHub/GitLab 无插件时填写）</label>
-        <input
-          id="git-clone-proxy"
-          v-model="gitConfig.corsProxy"
-          class="scm-input"
-          type="url"
-          placeholder="https://your-cors-proxy.example.com"
-        />
+        <template v-if="!isNativeAndroid">
+          <label class="scm-field-label" for="git-clone-proxy">CORS 代理 URL（可选，非 GitHub/GitLab 无插件时填写）</label>
+          <input
+            id="git-clone-proxy"
+            v-model="gitConfig.corsProxy"
+            class="scm-input"
+            type="url"
+            placeholder="https://your-cors-proxy.example.com"
+          />
+        </template>
         <div class="scm-transport-pill" :class="`mode-${transportBadge.mode}`">
           {{ transportBadge.label }}
         </div>
@@ -480,14 +482,16 @@
               placeholder="Personal Access Token"
               autocomplete="off"
             />
-            <label class="scm-field-label" for="git-proxy">CORS 代理 URL（可选，无插件且非 GitHub/GitLab 时填写）</label>
-            <input
-              id="git-proxy"
-              v-model="gitConfig.corsProxy"
-              class="scm-input"
-              type="url"
-              placeholder="https://your-cors-proxy.example.com"
-            />
+            <template v-if="!isNativeAndroid">
+              <label class="scm-field-label" for="git-proxy">CORS 代理 URL（可选，无插件且非 GitHub/GitLab 时填写）</label>
+              <input
+                id="git-proxy"
+                v-model="gitConfig.corsProxy"
+                class="scm-input"
+                type="url"
+                placeholder="https://your-cors-proxy.example.com"
+              />
+            </template>
             <div class="scm-transport-pill" :class="`mode-${transportBadge.mode}`">
               {{ transportBadge.label }}
             </div>
@@ -535,6 +539,7 @@ import {
   unstageGitAction,
 } from 'src/services/gitWorkbenchState';
 import type { GitFileStatusCode, WebGitCommitFilesResult } from 'src/services/webGitOperations';
+import { isNativeAndroidGit } from 'src/services/nativeGit';
 import { gitCompanionState } from 'src/services/webGitCompanionBridge';
 import { detectDirectGitApiRemote, resolveWebGitTransportMode } from 'src/services/webGitHttpTransport';
 
@@ -565,12 +570,19 @@ watch(
 );
 
 const hasWorkspace = computed(() => !!workspaceStore.state.rootEntry);
+const isNativeAndroid = computed(() => isNativeAndroidGit());
 const stagedFiles = computed(() => gitStatus.staged ?? []);
 const unstagedFiles = computed(() => gitStatus.unstaged ?? []);
 const conflicts = computed(() => gitStatus.conflicts ?? []);
 const recentCommits = computed(() => gitStatus.recentCommits ?? []);
 const canSyncRemote = computed(() => !!(gitConfig.remoteUrl.trim() || gitStatus.configured));
 const transportBadge = computed(() => {
+  if (isNativeAndroid.value) {
+    return {
+      mode: 'companion',
+      label: 'Android 原生 JGit 引擎：支持完整 Git 协议直连，无需伴随扩展或 CORS 代理',
+    };
+  }
   const url = gitConfig.remoteUrl.trim();
   const mode = resolveWebGitTransportMode(url, {
     companionAvailable: gitCompanionState.available,

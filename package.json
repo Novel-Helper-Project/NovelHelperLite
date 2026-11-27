@@ -40,9 +40,9 @@
     "pretest:android": "npm run build:compat && tsc -p ../andrea-novel-helper/tsconfig.json",
     "test:android": "quasar build -m capacitor -T android --skip-pkg && node scripts/run-android-gradle.mjs :app:connectedDebugAndroidTest",
     "postinstall": "npm run build:compat && quasar prepare",
-    "deploy": "npm run build && wrangler pages deploy dist/spa",
-    "deploy:cf": "npm run build:cf && wrangler pages deploy dist/spa",
-    "deploy:preview": "npm run build && wrangler pages deploy dist/spa --preview"
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:cf": "npm run build:cf && wrangler deploy",
+    "deploy:preview": "npm run build && wrangler deploy --dry-run"
   },
   "dependencies": {
     "@anh/compat-core": "file:../andrea-novel-helper/src/compat-core",

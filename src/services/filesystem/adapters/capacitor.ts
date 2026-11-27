@@ -7,6 +7,19 @@ import { isFullDevicePath, toRelativeExternalPath } from '../path';
 
 const PRIVATE_ROOT = 'workspace';
 
+type AllFilesPermissionPlugin = {
+  check: () => Promise<{ granted: boolean }>;
+  request: () => Promise<void>;
+  openAppSettings?: () => Promise<void>;
+};
+
+const AllFilesPermission = registerPlugin<AllFilesPermissionPlugin>('AllFilesPermission');
+
+function normalizeCapPath(rawPath?: string): string {
+  if (!rawPath) return '';
+  return isFullDevicePath(rawPath) ? toRelativeExternalPath(rawPath).relativePath : rawPath;
+}
+
 type PermissionSnapshot = {
   status?: string;
   state?: string;
@@ -57,14 +70,8 @@ export async function getPrivateWorkspaceRoot(): Promise<FsEntry> {
 
 export async function ensureMobilePermissions(): Promise<void> {
   const missingPermissions: string[] = [];
-  let allFilesPlugin:
-    | {
-        check: () => Promise<{ granted: boolean }>;
-        request: () => Promise<void>;
-        openAppSettings?: () => Promise<void>;
-      }
-    | null = null;
   let allFilesGranted = true;
+  let openedAllFilesSettings = false;
 
   try {
     console.log('检查 FilePicker 权限...');
@@ -103,40 +110,15 @@ export async function ensureMobilePermissions(): Promise<void> {
       const shouldCheckAllFiles = Number.isFinite(major) ? major >= 11 : true; // Android 11+ 需要
       console.log(`Android 版本: ${osVersion || 'unknown'}，需要所有文件访问: ${shouldCheckAllFiles}`);
       if (shouldCheckAllFiles) {
-        const AllFilesPermission = registerPlugin<{
-          check: () => Promise<{ granted: boolean }>;
-          request: () => Promise<void>; // 通常是打开设置页面
-          openAppSettings?: () => Promise<void>; // 设为可选，以防插件没有此方法
-        }>('AllFilesPermission');
-        allFilesPlugin = AllFilesPermission;
-
         const permStatus = await AllFilesPermission.check();
         if (!permStatus.granted) {
-          // 关键：引导用户去设置页面手动开启
-          // 很多插件的 request() 方法就是打开设置页面的实现
-          console.log('Android 11+，所有文件访问权限未授予，正在尝试引导用户到设置页面...');
-          // 弹出提示，告知用户为何需要此权限以及如何操作
-          // 此处用 alert 简化，实际项目中建议使用更友好的 UI 组件
+          allFilesGranted = false;
+          openedAllFilesSettings = true;
+          console.log('Android 11+，所有文件访问权限未授予，正在引导用户前往系统设置页...');
           alert(
-            '为了正常读取和管理设备上的文档，需要您授予“所有文件访问权限”。即将跳转到应用设置页面，请找到并开启此权限。',
+            '为了正常读取和管理设备上的文档，需要您授予“所有文件访问权限”。即将跳转到应用设置页面，请开启后返回应用。',
           );
-          await AllFilesPermission.request(); // 大多数插件的 request() 会打开设置
-          // 再次检查，若用户未手动开启，给出明确引导
-          const afterRequest = await AllFilesPermission.check();
-          allFilesGranted = afterRequest.granted;
-          if (!afterRequest.granted) {
-            console.warn('用户未开启所有文件访问权限，提示其前往系统设置授权');
-            alert(
-              '您尚未开启“所有文件访问权限”。请在系统设置 > 应用 > 权限管理中，为本应用打开“所有文件访问权限”后再重试。',
-            );
-            if (typeof AllFilesPermission.openAppSettings === 'function') {
-              try {
-                await AllFilesPermission.openAppSettings();
-              } catch (err) {
-                console.warn('打开应用设置失败', err);
-              }
-            }
-          }
+          await AllFilesPermission.request();
         } else {
           allFilesGranted = true;
         }
@@ -150,21 +132,21 @@ export async function ensureMobilePermissions(): Promise<void> {
     missingPermissions.push('所有文件访问');
   }
 
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
-    if (!allFilesGranted) missingPermissions.push('所有文件访问');
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android' && !openedAllFilesSettings) {
+    if (!allFilesGranted && !missingPermissions.includes('所有文件访问')) {
+      missingPermissions.push('所有文件访问');
+    }
     if (missingPermissions.length > 0) {
       const msg = `缺少以下权限：${missingPermissions.join('、')}。\n即将打开设置页面，请授权后返回应用。`;
       alert(msg);
-      if (allFilesPlugin) {
-        try {
-          if (typeof allFilesPlugin.openAppSettings === 'function') {
-            await allFilesPlugin.openAppSettings();
-          } else {
-            await allFilesPlugin.request();
-          }
-        } catch (err) {
-          console.warn('尝试打开应用设置失败', err);
+      try {
+        if (typeof AllFilesPermission.openAppSettings === 'function') {
+          await AllFilesPermission.openAppSettings();
+        } else {
+          await AllFilesPermission.request();
         }
+      } catch (err) {
+        console.warn('尝试打开应用设置失败', err);
       }
     }
   }
@@ -292,14 +274,14 @@ export async function list(dir: FsEntry): Promise<FsEntry[]> {
 
 export async function stat(entry: FsEntry): Promise<FsStat> {
   const directory: CapDirectory = entry.capDirectory ?? Directory.Documents;
-  const s = await Filesystem.stat({ path: entry.path ?? '', directory });
+  const s = await Filesystem.stat({ path: normalizeCapPath(entry.path), directory });
   return { kind: s.type === 'directory' ? 'directory' : 'file', size: s.size, modified: s.mtime };
 }
 
 export async function readText(entry: FsEntry): Promise<string> {
   const directory: CapDirectory = entry.capDirectory ?? Directory.Documents;
   const { data } = await Filesystem.readFile({
-    path: entry.path ?? '',
+    path: normalizeCapPath(entry.path),
     directory,
     encoding: Encoding.UTF8,
   });
@@ -308,7 +290,7 @@ export async function readText(entry: FsEntry): Promise<string> {
 
 export async function getBlob(entry: FsEntry): Promise<Blob> {
   const directory = entry.capDirectory ?? Directory.Documents;
-  const { data } = await Filesystem.readFile({ path: entry.path ?? '', directory });
+  const { data } = await Filesystem.readFile({ path: normalizeCapPath(entry.path), directory });
   const base64 = typeof data === 'string' ? data : await data.text();
   const bytes = base64ToUint8Array(base64);
   const mime = mimeFromName(entry.name);
@@ -321,7 +303,7 @@ export async function writeText(
   name: string,
   content: string,
 ): Promise<FsEntry> {
-  const base = targetDir.path ?? '';
+  const base = normalizeCapPath(targetDir.path);
   const directory = targetDir.capDirectory ?? Directory.Documents;
   const filePath = joinPath(base, name);
   await Filesystem.writeFile({
@@ -335,15 +317,30 @@ export async function writeText(
 }
 
 export async function mkdir(targetDir: FsEntry, name: string, options?: { exclusive?: boolean }): Promise<FsEntry> {
-  const base = targetDir.path ?? '';
+  const base = normalizeCapPath(targetDir.path);
   const directory = targetDir.capDirectory ?? Directory.Documents;
   const dirPath = joinPath(base, name);
-  await Filesystem.mkdir({ path: dirPath, directory, recursive: !options?.exclusive });
+  if (options?.exclusive) {
+    try {
+      await Filesystem.stat({ path: dirPath, directory });
+      throw Object.assign(new Error(`目录已存在：${name}`), { code: 'EEXIST' });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'EEXIST') throw err;
+    }
+  }
+  try {
+    await Filesystem.mkdir({ path: dirPath, directory, recursive: !options?.exclusive });
+  } catch (err) {
+    if (options?.exclusive && /exist/i.test((err as Error)?.message ?? '')) {
+      throw Object.assign(new Error(`目录已存在：${name}`, { cause: err }), { code: 'EEXIST' });
+    }
+    throw err;
+  }
   return { kind: 'directory', name, path: dirPath, capDirectory: directory };
 }
 
 export async function remove(entry: FsEntry): Promise<void> {
-  const path = entry.path ?? '';
+  const path = normalizeCapPath(entry.path);
   const dir = entry.capDirectory ?? Directory.Documents;
   if (entry.kind === 'directory') {
     await Filesystem.rmdir({ path, directory: dir, recursive: true });
@@ -354,7 +351,7 @@ export async function remove(entry: FsEntry): Promise<void> {
 
 export async function writeBinary(targetDir: FsEntry, name: string, content: Uint8Array): Promise<FsEntry> {
   const directory = targetDir.capDirectory ?? Directory.Documents;
-  const filePath = joinPath(targetDir.path ?? '', name);
+  const filePath = joinPath(normalizeCapPath(targetDir.path), name);
   let binary = '';
   for (let offset = 0; offset < content.length; offset += 8192) {
     binary += String.fromCharCode(...content.subarray(offset, offset + 8192));
@@ -371,8 +368,8 @@ export async function copy(
   const destName = options?.newName || entry.name;
   const sourceDir = entry.capDirectory ?? Directory.Documents;
   const targetDirectory = targetDir.capDirectory ?? sourceDir;
-  const toPath = joinPath(targetDir.path ?? '', destName);
-  const fromPath = entry.path ?? '';
+  const toPath = joinPath(normalizeCapPath(targetDir.path), destName);
+  const fromPath = normalizeCapPath(entry.path);
 
   if (sourceDir === targetDirectory) {
     await Filesystem.copy({ from: fromPath, to: toPath, directory: targetDirectory });
@@ -408,8 +405,8 @@ export async function move(
   const destName = options?.newName || entry.name;
   const sourceDir = entry.capDirectory ?? Directory.Documents;
   const targetDirectory = targetDir.capDirectory ?? sourceDir;
-  const fromPath = entry.path ?? '';
-  const toPath = joinPath(targetDir.path ?? '', destName);
+  const fromPath = normalizeCapPath(entry.path);
+  const toPath = joinPath(normalizeCapPath(targetDir.path), destName);
 
   if (sourceDir === targetDirectory) {
     await Filesystem.rename({ from: fromPath, to: toPath, directory: targetDirectory });

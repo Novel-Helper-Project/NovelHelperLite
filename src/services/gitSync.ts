@@ -4,12 +4,20 @@ import Fs from 'src/services/filesystem';
 import { storage } from 'src/services/storage';
 import {
   isNativeAndroidGit,
+  nativeGitCheckout,
   nativeGitClone,
   nativeGitCommit,
+  nativeGitCommitFileDiff,
+  nativeGitCommitFiles,
+  nativeGitDiff,
+  nativeGitDiscard,
+  nativeGitFetch,
   nativeGitInit,
   nativeGitPull,
   nativeGitPush,
+  nativeGitStage,
   nativeGitStatus,
+  nativeGitUnstage,
   resolveNativeWorkspacePath,
 } from './nativeGit';
 import { resolveProjectEntry } from './projectCompatibility';
@@ -183,7 +191,7 @@ export async function initGitWorkspace(config: GitSyncConfig): Promise<GitSyncSt
 export async function stageGitFiles(config: GitSyncConfig, paths?: string[]): Promise<GitSyncStatus> {
   return withLock(async (root) => {
     if (isNativeAndroidGit()) {
-      throw new Error('Android 端暂不支持单文件暂存，请直接使用提交操作');
+      return nativeGitStage(await resolveNativeWorkspacePath(root), paths);
     }
     const handle = requireWebHandle(root);
     await ensureWebHandleWritePermission(handle);
@@ -198,7 +206,7 @@ export async function stageGitFiles(config: GitSyncConfig, paths?: string[]): Pr
 export async function unstageGitFiles(config: GitSyncConfig, paths?: string[]): Promise<GitSyncStatus> {
   return withLock(async (root) => {
     if (isNativeAndroidGit()) {
-      throw new Error('Android 端暂不支持取消暂存');
+      return nativeGitUnstage(await resolveNativeWorkspacePath(root), paths);
     }
     const handle = requireWebHandle(root);
     await ensureWebHandleWritePermission(handle);
@@ -213,7 +221,7 @@ export async function unstageGitFiles(config: GitSyncConfig, paths?: string[]): 
 export async function discardGitFiles(config: GitSyncConfig, paths: string[]): Promise<GitSyncStatus> {
   return withLock(async (root) => {
     if (isNativeAndroidGit()) {
-      throw new Error('Android 端暂不支持单文件还原');
+      return nativeGitDiscard(await resolveNativeWorkspacePath(root), paths);
     }
     const handle = requireWebHandle(root);
     await ensureWebHandleWritePermission(handle);
@@ -228,7 +236,7 @@ export async function discardGitFiles(config: GitSyncConfig, paths: string[]): P
 export async function readGitFileDiff(path: string, staged: boolean): Promise<WebGitDiffResult> {
   const root = requireWorkspace();
   if (isNativeAndroidGit()) {
-    throw new Error('Android 端暂不支持内置 Git Diff 视图');
+    return nativeGitDiff(await resolveNativeWorkspacePath(root), path, staged);
   }
   const handle = requireWebHandle(root);
   return callExtHost(
@@ -241,7 +249,7 @@ export async function readGitFileDiff(path: string, staged: boolean): Promise<We
 export async function readGitCommitFiles(oid: string): Promise<WebGitCommitFilesResult> {
   const root = requireWorkspace();
   if (isNativeAndroidGit()) {
-    throw new Error('Android 端暂不支持查看历史提交文件详情');
+    return nativeGitCommitFiles(await resolveNativeWorkspacePath(root), oid);
   }
   const handle = requireWebHandle(root);
   return callExtHost(
@@ -258,7 +266,7 @@ export async function readGitCommitFileDiff(
 ): Promise<WebGitDiffResult> {
   const root = requireWorkspace();
   if (isNativeAndroidGit()) {
-    throw new Error('Android 端暂不支持内置 Git Diff 视图');
+    return nativeGitCommitFileDiff(await resolveNativeWorkspacePath(root), oid, path, parentOid);
   }
   const handle = requireWebHandle(root);
   return callExtHost(
@@ -275,7 +283,9 @@ export async function checkoutGitBranch(
 ): Promise<GitSyncStatus> {
   return withLock(async (root, key) => {
     if (isNativeAndroidGit()) {
-      throw new Error('Android 端暂不支持分支切换');
+      const result = await nativeGitCheckout(await resolveNativeWorkspacePath(root), branch, create);
+      await saveGitSyncConfig({ ...config, branch: result.branch || branch }, key);
+      return result;
     }
     const handle = requireWebHandle(root);
     await ensureWebHandleWritePermission(handle);
@@ -292,7 +302,9 @@ export async function checkoutGitBranch(
 export async function fetchGitWorkspace(config: GitSyncConfig): Promise<GitSyncStatus> {
   return withLock(async (root, key) => {
     if (isNativeAndroidGit()) {
-      return getGitStatus();
+      const result = await nativeGitFetch(await nativeOptions(config, root));
+      await saveGitSyncConfig(config, key);
+      return { ...result, message: '远程状态已更新' };
     }
     const handle = requireWebHandle(root);
     await ensureWebHandleWritePermission(handle);
@@ -315,7 +327,11 @@ export async function commitGitWorkspace(
     if (isNativeAndroidGit()) {
       const optionsNative = await nativeOptions(config, root);
       if (!(await resolveProjectEntry(root, '.git'))) await nativeGitInit(optionsNative);
-      const result = await nativeGitCommit({ ...optionsNative, message });
+      const result = await nativeGitCommit({
+        ...optionsNative,
+        message,
+        ...(options.stagedOnly !== undefined ? { stagedOnly: options.stagedOnly } : {}),
+      });
       await saveGitSyncConfig(config, key);
       return { ...result, message: '提交完成' };
     }
