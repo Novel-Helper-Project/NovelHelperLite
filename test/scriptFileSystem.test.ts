@@ -155,7 +155,10 @@ describe('original async Node filesystem calls in the Lite workspace', () => {
       [{ path: 'edit.js', code: sample }],
       () => {},
       500,
-      (call) => f.handler(call, f.context),
+      (call) => {
+        if (call.method === 'mcp') throw new Error('unexpected mcp call');
+        return f.handler(call, f.context);
+      },
     );
     sandboxes.push(sandbox);
     const result = await sandbox.executeAsync({
@@ -364,7 +367,10 @@ describe('original async Node filesystem calls in the Lite workspace', () => {
 
 describe('Code script resource transactions', () => {
   it('runs the unchanged resource sample in real QuickJS and matches native Node output and bytes', async () => {
-    const f = fixture(), sandbox = new ScriptSandbox(module, [{ path: 'transactions.js', code: transactionSample }], () => {}, 1000, call => f.handler(call, f.context));
+    const f = fixture(), sandbox = new ScriptSandbox(module, [{ path: 'transactions.js', code: transactionSample }], () => {}, 1000, call => {
+      if (call.method === 'mcp') throw new Error('unexpected mcp call');
+      return f.handler(call, f.context);
+    });
     sandboxes.push(sandbox);
     const liteDir = join(directory, 'lite'), nativeDir = join(directory, 'native');
     const result = await sandbox.executeAsync({ type: 'run', path: 'transactions.js', context: {}, args: { directory: liteDir } });
