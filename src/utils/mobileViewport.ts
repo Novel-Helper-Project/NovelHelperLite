@@ -182,6 +182,10 @@ function detectTouchDevice(): boolean {
   }
 }
 
+export function isTouchViewportDevice(): boolean {
+  return detectTouchDevice();
+}
+
 let lastOrientationLandscape: boolean | null = null;
 let baselineHeightForOrientation = 0;
 

@@ -33,6 +33,7 @@ import { TextEditorRevealType } from './codeRuntimePrimitives';
 import { getCodeTabGroups } from './codeTabGroups';
 import { showCodeSaveDialog } from './codeSaveDialog';
 import { openCodeExternal } from './codeEnvironment';
+import { isTouchViewportDevice } from 'src/utils/mobileViewport';
 import { showCodeOpenDialog } from './codeWorkspaceFolders';
 import { getCodeColorTheme, onDidChangeCodeColorTheme } from './codeColorTheme';
 export { ColorThemeKind } from './codeColorTheme';
@@ -528,7 +529,7 @@ export function activateCodeEditor(uid?: number, focus = false) {
     active = next;
     activeChange.fire(active);
   }
-  if (focus && uid !== undefined) {
+  if (focus && uid !== undefined && !isTouchViewportDevice()) {
     const view = editorViews.get(uid);
     if (view) view.focus();
     else editorControllers.get(uid)?.focus();

@@ -46,6 +46,7 @@ import { editorInstanceId } from './editorTabIdentity';
 import Fs from 'src/services/filesystem';
 import { resolveProjectEntry } from 'src/services/projectCompatibility';
 import { workspaceRelativePath } from 'src/services/workspacePaths';
+import { isTouchViewportDevice } from 'src/utils/mobileViewport';
 import {
   buildMilkdownPositionMap,
   mdOffsetToPmPos,
@@ -180,6 +181,8 @@ export class MilkdownCodeBridge {
   private imageBlobUrls = new Map<string, string>();
   private composing = false;
   private pendingDecoAfterComposition = false;
+  private pendingCompletionAfterComposition = false;
+  private postCompositionTimer: ReturnType<typeof setTimeout> | undefined;
   private lastDecorationSignature = '';
   private lastDecorationDoc: unknown = null;
   private disposed = false;
@@ -333,23 +336,42 @@ export class MilkdownCodeBridge {
           compositionstart: () => {
             this.composing = true;
             this.focusState.composing = true;
-            if (this.completionState.visible) this.hideCompletion();
+            this.pendingCompletionAfterComposition = false;
+            if (this.postCompositionTimer) {
+              clearTimeout(this.postCompositionTimer);
+              this.postCompositionTimer = undefined;
+            }
+            if (!isTouchViewportDevice() && this.completionState.visible) this.hideCompletion();
             return false;
           },
-          compositionend: (view) => {
+          compositionend: () => {
             this.composing = false;
             this.focusState.composing = false;
+            this.pendingCompletionAfterComposition = true;
             if (this.pendingDecoAfterComposition) {
               this.pendingDecoAfterComposition = false;
               this.scheduleDecorationRefresh();
             }
-            const { from, empty } = view.state.selection;
-            if (empty && from > 1) {
-              const prevChar = view.state.doc.textBetween(Math.max(0, from - 1), from, '\n', '\n');
-              if (prevChar && !/\s/.test(prevChar)) {
+            // ProseMirror flushes compositionend DOM mutations asynchronously (20-50ms later) and
+            // may still have view.composing=true during that flush; check after flush settles.
+            if (this.postCompositionTimer) clearTimeout(this.postCompositionTimer);
+            this.postCompositionTimer = setTimeout(() => {
+              this.postCompositionTimer = undefined;
+              const currentView = this.view;
+              if (!currentView || this.disposed || this.isReadonly()) return;
+              if (!this.pendingCompletionAfterComposition) return;
+              this.pendingCompletionAfterComposition = false;
+              const { from, empty } = currentView.state.selection;
+              if (!empty || from <= 1) return;
+              const prevChar = currentView.state.doc.textBetween(Math.max(0, from - 1), from, '\n', '\n');
+              if (!prevChar || /\s/.test(prevChar)) return;
+              const triggers = getCodeCompletionTriggerCharacters(this.getDocument());
+              if (triggers.has(prevChar)) {
+                this.scheduleCompletion(CompletionTriggerKind.TriggerCharacter, prevChar);
+              } else if (/[\p{L}\p{N}_]/u.test(prevChar)) {
                 this.scheduleCompletion(CompletionTriggerKind.Invoke);
               }
-            }
+            }, 60);
             return false;
           },
           mousemove: (view, event) => {
@@ -380,7 +402,12 @@ export class MilkdownCodeBridge {
               this.scheduleLocalImageResolve();
               if (this.suppressCompletionFromOwnAccept) {
                 this.suppressCompletionFromOwnAccept = false;
-              } else if (!this.composing && !view.composing) {
+              } else if (
+                this.pendingCompletionAfterComposition ||
+                isTouchViewportDevice() ||
+                (!this.composing && !view.composing)
+              ) {
+                this.pendingCompletionAfterComposition = false;
                 this.handleDocChangedForCompletion(view, prevState);
               }
             }
@@ -1334,6 +1361,9 @@ export class MilkdownCodeBridge {
     }
 
     this.hideCompletion();
+    this.composing = false;
+    this.focusState.composing = false;
+    this.pendingCompletionAfterComposition = false;
     this.suppressCompletionFromOwnAccept = true;
     // Focus BEFORE dispatching so ProseMirror synchronously pushes the new caret to the DOM selection
     // (otherwise focusing after dispatch on touch taps restores the browser's stale pre-insert caret).
@@ -1358,6 +1388,7 @@ export class MilkdownCodeBridge {
     this.disposed = true;
     if (this.decoScheduleTimer) clearTimeout(this.decoScheduleTimer);
     if (this.imageResolveTimer) clearTimeout(this.imageResolveTimer);
+    if (this.postCompositionTimer) clearTimeout(this.postCompositionTimer);
     for (const url of this.imageBlobUrls.values()) {
       URL.revokeObjectURL(url);
     }

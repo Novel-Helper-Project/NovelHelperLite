@@ -167,6 +167,20 @@ describe('mobileViewport & IME completion layout', () => {
     expect(source).not.toMatch(/:global\([^)]*mobile-keyboard-open[^)]*\)\s+\S/);
     expect(source).toMatch(/<style>\s*html\.mobile-keyboard-open\s+\.code-status-bar\s*\{/);
   });
+
+  it('skips programmatic editor DOM focus in activateCodeEditor on touch devices', () => {
+    const source = readFileSync(resolve(__dirname, '../src/services/codeApi.ts'), 'utf8');
+    expect(source).toContain('if (focus && uid !== undefined && !isTouchViewportDevice())');
+  });
+
+  it('triggers Milkdown completion on touch IME composition updates and post-composition flush', () => {
+    const source = readFileSync(
+      resolve(__dirname, '../src/services/milkdownCodeBridge.ts'),
+      'utf8',
+    );
+    expect(source).toContain('this.pendingCompletionAfterComposition');
+    expect(source).toContain('isTouchViewportDevice()');
+  });
 });
 
 describe('Milkdown & workbench theme contrast tokens', () => {
