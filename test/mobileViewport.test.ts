@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeCompletionPopupLayout,
   computeVisibleViewportMetrics,
+  detectLandscapeOrientation,
 } from '../src/utils/mobileViewport';
 import { MILKDOWN_THEMES } from '../src/services/milkdownAppearance';
 import { buildCssVariables, BUILTIN_COLOR_THEMES } from '../src/services/codeThemeService';
@@ -89,6 +90,35 @@ describe('mobileViewport & IME completion layout', () => {
     expect(metrics.keyboardHeight).toBe(324);
     expect(metrics.viewportHeight).toBe(520);
     expect(metrics.useMobileCompletionDock).toBe(true);
+  });
+
+  it('does not misclassify portrait phone as landscape when tall soft keyboard shrinks innerHeight below innerWidth', () => {
+    expect(
+      detectLandscapeOrientation({
+        orientationType: 'portrait-primary',
+        screenWidth: 390,
+        screenHeight: 844,
+        innerWidth: 390,
+        innerHeight: 360,
+      }),
+    ).toBe(false);
+    expect(
+      detectLandscapeOrientation({
+        screenWidth: 390,
+        screenHeight: 844,
+        innerWidth: 390,
+        innerHeight: 360,
+      }),
+    ).toBe(false);
+    expect(
+      detectLandscapeOrientation({
+        orientationType: 'landscape-primary',
+        screenWidth: 844,
+        screenHeight: 390,
+        innerWidth: 844,
+        innerHeight: 180,
+      }),
+    ).toBe(true);
   });
 
   it('uses floating layout on desktop and flips upward when near bottom edge', () => {

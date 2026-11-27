@@ -20,11 +20,16 @@ let requestId = 0;
 let token = '', alive = true, detach: (() => void) | undefined;
 let lastRevision: number | undefined;
 let lastOwner: string | undefined;
+let lastThemeSignature = '';
 let themeObserver: MutationObserver | undefined;
-function updateTheme() {
+function updateTheme(force = false) {
   if (!alive || !panel.value?.current()) return;
+  const nextTheme = readCodeWebviewTheme();
+  const signature = JSON.stringify(nextTheme);
+  if (!force && signature === lastThemeSignature) return;
+  lastThemeSignature = signature;
   if (panel.value.webview.options.enableScripts) {
-    frame.value?.contentWindow?.postMessage({ anhWebview: token, kind: 'theme', value: readCodeWebviewTheme() }, '*');
+    frame.value?.contentWindow?.postMessage({ anhWebview: token, kind: 'theme', value: nextTheme }, '*');
   } else { void render(); }
 }
 function connect() {
@@ -54,11 +59,11 @@ async function render() {
 function receive(event: MessageEvent) {
   if (event.source !== frame.value?.contentWindow || !event.data || event.data.anhWebview !== token) return;
   panel.value?.receive(event.data);
-  if (event.data.kind === 'ready') updateTheme();
+  if (event.data.kind === 'ready') updateTheme(true);
 }
 watch(() => [panel.value?.id, panel.value?.render.revision, props.visible], () => {
   if (lastOwner !== panel.value?.id) {
-    requestId++; source.value = ''; detach?.(); lastRevision = undefined; lastOwner = panel.value?.id;
+    requestId++; source.value = ''; detach?.(); lastRevision = undefined; lastOwner = panel.value?.id; lastThemeSignature = '';
   }
   if (props.visible || panel.value?.retainContextWhenHidden) {
     if (!source.value || panel.value?.render.revision !== lastRevision) {
@@ -68,7 +73,7 @@ watch(() => [panel.value?.id, panel.value?.render.revision, props.visible], () =
 }, { immediate: true });
 onMounted(() => {
   window.addEventListener('message', receive);
-  themeObserver = new MutationObserver(updateTheme);
+  themeObserver = new MutationObserver(() => updateTheme(false));
   for (const element of [document.documentElement, document.body]) themeObserver.observe(element, { attributes: true, attributeFilter: ['class', 'style', 'data-anh-color-theme'] });
 });
 onBeforeUnmount(() => { alive = false; requestId++; detach?.(); themeObserver?.disconnect(); window.removeEventListener('message', receive); });

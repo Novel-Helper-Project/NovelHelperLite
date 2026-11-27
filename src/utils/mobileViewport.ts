@@ -180,6 +180,28 @@ function detectTouchDevice(): boolean {
 let lastOrientationLandscape: boolean | null = null;
 let baselineHeightForOrientation = 0;
 
+export function detectLandscapeOrientation(input: {
+  orientationType?: string;
+  screenWidth?: number;
+  screenHeight?: number;
+  innerWidth: number;
+  innerHeight: number;
+}): boolean {
+  if (input.orientationType) {
+    return input.orientationType.startsWith('landscape');
+  }
+  if (
+    typeof input.screenWidth === 'number' &&
+    input.screenWidth > 0 &&
+    typeof input.screenHeight === 'number' &&
+    input.screenHeight > 0 &&
+    input.screenWidth !== input.screenHeight
+  ) {
+    return input.screenWidth > input.screenHeight;
+  }
+  return input.innerWidth > input.innerHeight;
+}
+
 function readCurrentMetrics(): MobileViewportMetrics {
   if (typeof window === 'undefined') {
     return {
@@ -194,7 +216,15 @@ function readCurrentMetrics(): MobileViewportMetrics {
       useMobileCompletionDock: false,
     };
   }
-  const isLandscape = window.innerWidth > window.innerHeight;
+  const orientationType =
+    typeof window.screen?.orientation?.type === 'string' ? window.screen.orientation.type : undefined;
+  const isLandscape = detectLandscapeOrientation({
+    ...(orientationType ? { orientationType } : {}),
+    ...(typeof window.screen?.width === 'number' ? { screenWidth: window.screen.width } : {}),
+    ...(typeof window.screen?.height === 'number' ? { screenHeight: window.screen.height } : {}),
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+  });
   if (lastOrientationLandscape !== isLandscape) {
     lastOrientationLandscape = isLandscape;
     baselineHeightForOrientation = window.innerHeight;

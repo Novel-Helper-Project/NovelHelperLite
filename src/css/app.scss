@@ -397,12 +397,8 @@ html {
   color: var(--vscode-text);
   overflow: hidden;
   padding: 0;
-
-  /* 移动端：键盘弹出时，为主内容区预留空间 */
-  @media (hover: none) and (pointer: coarse) {
-    padding-bottom: var(--keyboard-inset-height);
-    transition: padding-bottom 0.2s ease-out;
-  }
+  /* 移动端软键盘高度已由 .workspace-shell 的 --app-viewport-height 统一扣除，
+     此处绝不能再叠加 padding-bottom: var(--keyboard-inset-height)，否则会双重扣减把编辑器/Webview 压扁至 0px 并强制收起输入法。 */
 }
 
 /* 统一的滚动条样式 */
