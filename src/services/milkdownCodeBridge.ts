@@ -407,8 +407,10 @@ export class MilkdownCodeBridge {
                 isTouchViewportDevice() ||
                 (!this.composing && !view.composing)
               ) {
+                const fromComposition =
+                  this.pendingCompletionAfterComposition || this.composing || view.composing;
                 this.pendingCompletionAfterComposition = false;
-                this.handleDocChangedForCompletion(view, prevState);
+                this.handleDocChangedForCompletion(view, prevState, fromComposition);
               }
             }
             if (!view.state.selection.eq(prevState.selection)) {
@@ -1182,18 +1184,33 @@ export class MilkdownCodeBridge {
     return false;
   }
 
-  private handleDocChangedForCompletion(view: EditorView, prevState: EditorView['state']) {
+  private handleDocChangedForCompletion(
+    view: EditorView,
+    prevState: EditorView['state'],
+    fromComposition = false,
+  ) {
     if (this.isReadonly()) return;
-    if (view.state.doc.content.size < prevState.doc.content.size) {
-      // Deletion: refresh if popup is open, otherwise stay closed.
-      if (this.completionState.visible) {
-        this.scheduleCompletion(CompletionTriggerKind.Invoke);
-      }
+    const { from, empty } = view.state.selection;
+    if (!empty || from <= 1) {
+      if (this.completionState.visible) this.hideCompletion();
       return;
     }
-    const { from, empty } = view.state.selection;
-    if (!empty || from <= 1) return;
     const prevChar = view.state.doc.textBetween(Math.max(0, from - 1), from, '\n', '\n');
+    const shrank = view.state.doc.content.size < prevState.doc.content.size;
+    if (shrank && !fromComposition) {
+      // Distinguish pure Backspace deletion from IME/text replacement (e.g. "shi" -> "示" shrinks doc size).
+      const prevAtSamePos =
+        from <= prevState.doc.content.size
+          ? prevState.doc.textBetween(Math.max(0, from - 1), from, '\n', '\n')
+          : '';
+      const isPureDeletion = prevAtSamePos === prevChar;
+      if (isPureDeletion) {
+        if (this.completionState.visible) {
+          this.scheduleCompletion(CompletionTriggerKind.Invoke);
+        }
+        return;
+      }
+    }
     if (!prevChar || /\s/.test(prevChar)) {
       this.hideCompletion();
       return;
