@@ -181,6 +181,17 @@ describe('mobileViewport & IME completion layout', () => {
     expect(source).toContain('this.pendingCompletionAfterComposition');
     expect(source).toContain('isTouchViewportDevice()');
   });
+
+  it('keeps Monaco selection touch handles below selected text and enables touch long-press context menu', () => {
+    const source = readFileSync(
+      resolve(__dirname, '../src/components/editors/MonacoEditor.vue'),
+      'utf8',
+    );
+    expect(source).toContain('setupTouchContextMenu');
+    expect(source).toContain("editor.getContribution('editor.contrib.contextmenu')");
+    expect(source).toContain('.selection-handle-start .selection-touch-area');
+    expect(source).toContain('.selection-handle-end .selection-touch-area');
+  });
 });
 
 describe('Milkdown & workbench theme contrast tokens', () => {

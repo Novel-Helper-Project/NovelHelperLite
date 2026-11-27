@@ -109,6 +109,7 @@ const selectionHandles = reactive({
 // 拖动状态
 let isDraggingHandle = false;
 let activeHandleType: 'start' | 'end' | null = null;
+let cleanupLongPress: (() => void) | undefined;
 
 // 移动端检测
 function isMobileDevice(): boolean {
@@ -283,6 +284,143 @@ function onGlobalTouchEnd() {
   window.removeEventListener('touchend', onGlobalTouchEnd);
 }
 
+// 移动端长按选区/文本弹出 Monaco 右键菜单（原生 touch.js 需抬手且易被系统 touchcancel 打断）
+function setupTouchContextMenu(host: HTMLElement): () => void {
+  const LONG_PRESS_MS = 420;
+  const MOVE_TOLERANCE_PX = 12;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let startX = 0;
+  let startY = 0;
+  let longPressTriggered = false;
+  let suppressNextContextMenu = false;
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const shouldIgnoreTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof Element)) return true;
+    return Boolean(
+      target.closest(
+        '.selection-handle, .selection-touch-area, .lightBulbWidget, .action-widget, .context-view, .monaco-menu, .suggest-widget',
+      ),
+    );
+  };
+
+  const openMonacoContextMenuAt = (clientX: number, clientY: number) => {
+    if (!editor) return;
+    const hit = editor.getTargetAtClientPoint(clientX, clientY);
+    const currentSelection = editor.getSelection();
+    const keepSelection =
+      !!currentSelection &&
+      !currentSelection.isEmpty() &&
+      (!hit?.position ||
+        currentSelection.containsPosition(hit.position) ||
+        (hit.position.lineNumber >= currentSelection.startLineNumber &&
+          hit.position.lineNumber <= currentSelection.endLineNumber));
+    if (!keepSelection && hit?.position) {
+      editor.setPosition(hit.position);
+    }
+    const controller = editor.getContribution('editor.contrib.contextmenu') as
+      | { showContextMenu?: (anchor?: { x: number; y: number }) => void }
+      | null;
+    if (controller?.showContextMenu) {
+      controller.showContextMenu({ x: clientX, y: clientY });
+    } else {
+      editor.trigger('touch-longpress', 'editor.action.showContextMenu', null);
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(15);
+      } catch {
+        // ignore vibration permission errors
+      }
+    }
+  };
+
+  const onTouchStart = (e: TouchEvent) => {
+    clearTimer();
+    longPressTriggered = false;
+    if (isDraggingHandle || e.touches.length !== 1 || shouldIgnoreTarget(e.target)) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    startX = touch.clientX;
+    startY = touch.clientY;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (isDraggingHandle || !editor) return;
+      longPressTriggered = true;
+      suppressNextContextMenu = true;
+      openMonacoContextMenuAt(startX, startY);
+    }, LONG_PRESS_MS);
+  };
+
+  const onTouchMove = (e: TouchEvent) => {
+    if (timer === undefined) return;
+    if (e.touches.length !== 1) {
+      clearTimer();
+      return;
+    }
+    const touch = e.touches[0];
+    if (!touch) return;
+    if (
+      Math.abs(touch.clientX - startX) > MOVE_TOLERANCE_PX ||
+      Math.abs(touch.clientY - startY) > MOVE_TOLERANCE_PX
+    ) {
+      clearTimer();
+    }
+  };
+
+  const onTouchEnd = (e: TouchEvent) => {
+    clearTimer();
+    if (longPressTriggered) {
+      longPressTriggered = false;
+      // 阻止抬手后的合成点击/Tap 关闭刚弹出的右键菜单或折叠选区
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const onTouchCancel = () => {
+    clearTimer();
+    longPressTriggered = false;
+  };
+
+  const onNativeContextMenu = (e: MouseEvent) => {
+    if (suppressNextContextMenu) {
+      suppressNextContextMenu = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (shouldIgnoreTarget(e.target)) return;
+    // 部分 Android ROM 会在 400ms 先于定时触发原生 contextmenu 并伴随 touchcancel，这里兜底接管并保留选区
+    clearTimer();
+    longPressTriggered = false;
+    e.preventDefault();
+    e.stopPropagation();
+    openMonacoContextMenuAt(e.clientX || startX, e.clientY || startY);
+  };
+
+  host.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+  host.addEventListener('touchmove', onTouchMove, { capture: true, passive: true });
+  host.addEventListener('touchend', onTouchEnd, { capture: true, passive: false });
+  host.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true });
+  host.addEventListener('contextmenu', onNativeContextMenu, { capture: true });
+
+  return () => {
+    clearTimer();
+    host.removeEventListener('touchstart', onTouchStart, true);
+    host.removeEventListener('touchmove', onTouchMove, true);
+    host.removeEventListener('touchend', onTouchEnd, true);
+    host.removeEventListener('touchcancel', onTouchCancel, true);
+    host.removeEventListener('contextmenu', onNativeContextMenu, true);
+  };
+}
+
 function registerCommandsForFile(file: OpenFile) {
   if (!file.path || !editor) return;
   if (registeredCommandPath && registeredCommandPath !== file.path) {
@@ -401,8 +539,9 @@ onMounted(() => {
     void saveFile(props.file, content);
   });
 
-  // 移动端输入法适配
+  // 移动端输入法适配与长按右键菜单
   if (isMobileDevice()) {
+    cleanupLongPress = setupTouchContextMenu(editorEl.value);
     const setupIMEAdapter = () => {
       if (editorEl.value && !cleanupIME) {
         cleanupIME = setupMobileInputMethodAdapter(editorEl.value, {
@@ -517,6 +656,8 @@ onBeforeUnmount(() => {
     viewStateTimer = undefined;
   }
   if (imeSetupTimer) clearTimeout(imeSetupTimer);
+  cleanupLongPress?.();
+  cleanupLongPress = undefined;
   cleanupIME?.();
   // 清理剪贴板命令注册
   if (registeredCommandPath) {
@@ -646,13 +787,12 @@ function getLanguageFromMime(mime: string): string {
   height: 100%;
 }
 
-/* 移动端选区手柄样式 */
+/* 移动端选区手柄样式：手柄本身不拦截文字区域，仅底部圆点热区响应拖动 */
 .selection-handle {
   position: absolute;
   width: 12px;
   height: 20px;
-  pointer-events: auto;
-  touch-action: none;
+  pointer-events: none;
   z-index: 1000;
 }
 
@@ -699,8 +839,20 @@ function getLanguageFromMime(mime: string): string {
 
 .selection-touch-area {
   position: absolute;
-  inset: -16px -12px -8px -12px;
+  top: 8px;
+  bottom: -16px;
+  width: 30px;
+  pointer-events: auto;
+  touch-action: none;
   background: transparent;
+}
+
+.selection-handle-start .selection-touch-area {
+  left: -18px;
+}
+
+.selection-handle-end .selection-touch-area {
+  right: -18px;
 }
 
 /* 移动端输入法适配样式 */
