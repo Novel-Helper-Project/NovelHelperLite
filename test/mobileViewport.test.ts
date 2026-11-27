@@ -92,6 +92,22 @@ describe('mobileViewport & IME completion layout', () => {
     expect(metrics.useMobileCompletionDock).toBe(true);
   });
 
+  it('does not double-subtract virtualKeyboardHeight when adjustResize already shrank viewport', () => {
+    const metrics = computeVisibleViewportMetrics({
+      innerWidth: 390,
+      innerHeight: 500,
+      baselineHeight: 844,
+      visualWidth: 390,
+      visualHeight: 500,
+      visualOffsetTop: 0,
+      virtualKeyboardHeight: 344,
+      isTouchDevice: true,
+    });
+    expect(metrics.keyboardVisible).toBe(true);
+    expect(metrics.keyboardHeight).toBe(344);
+    expect(metrics.viewportHeight).toBe(500);
+  });
+
   it('does not misclassify portrait phone as landscape when tall soft keyboard shrinks innerHeight below innerWidth', () => {
     expect(
       detectLandscapeOrientation({

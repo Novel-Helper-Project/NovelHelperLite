@@ -58,14 +58,19 @@ export function computeVisibleViewportMetrics(
 
   let keyboardHeight = 0;
   let visibleHeight = rawVisualHeight;
+  const visualDelta = Math.max(0, innerHeight - rawVisualHeight - offsetTop);
+  // In Capacitor/Android WebView adjustResize mode, innerHeight and visualHeight shrink together.
+  const resizeDelta = Math.max(0, baselineHeight - innerHeight);
+  const alreadyResizedBy = Math.max(0, baselineHeight - rawVisualHeight);
 
   if (vkHeight > 0) {
     keyboardHeight = vkHeight;
-    visibleHeight = Math.max(160, rawVisualHeight - vkHeight);
+    // Never subtract vkHeight a second time if adjustResize / resizes-content already shrank the viewport.
+    visibleHeight =
+      alreadyResizedBy >= KEYBOARD_DELTA_THRESHOLD
+        ? Math.max(160, rawVisualHeight)
+        : Math.max(160, rawVisualHeight - vkHeight);
   } else {
-    const visualDelta = Math.max(0, innerHeight - rawVisualHeight - offsetTop);
-    // In Capacitor/Android WebView adjustResize mode, innerHeight and visualHeight shrink together.
-    const resizeDelta = Math.max(0, baselineHeight - innerHeight);
     const delta = Math.max(visualDelta, resizeDelta);
     if (input.isTouchDevice && delta >= KEYBOARD_DELTA_THRESHOLD) {
       keyboardHeight = delta;
@@ -255,7 +260,11 @@ function syncDocumentViewportVars(metrics: MobileViewportMetrics): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.style.setProperty('--keyboard-inset-height', `${metrics.keyboardHeight}px`);
-  if (metrics.keyboardVisible) {
+  const needsExplicitHeight =
+    metrics.keyboardVisible &&
+    typeof window !== 'undefined' &&
+    metrics.viewportHeight < window.innerHeight - 2;
+  if (needsExplicitHeight) {
     root.style.setProperty('--app-viewport-height', `${metrics.viewportHeight}px`);
   } else {
     root.style.removeProperty('--app-viewport-height');

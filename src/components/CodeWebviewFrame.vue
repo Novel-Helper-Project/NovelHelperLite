@@ -79,7 +79,7 @@ onMounted(() => {
 onBeforeUnmount(() => { alive = false; requestId++; detach?.(); themeObserver?.disconnect(); window.removeEventListener('message', receive); });
 </script>
 <style scoped>
-.code-webview { flex: 1; width: 100%; height: 100%; min-height: 0; position: relative; }
-iframe { display: block; width: 100%; height: 100%; border: 0; }
+.code-webview { flex: 1; width: 100%; height: 100%; min-height: 0; position: relative; background: var(--vscode-editor-background, #0f1216); }
+iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--vscode-editor-background, #0f1216); }
 p { position: absolute; inset: 0; padding: 12px; overflow: auto; }
 </style>

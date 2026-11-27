@@ -65,11 +65,14 @@ export function setupVirtualKeyboardAPI(
   const vk = (navigator as unknown as { virtualKeyboard?: { overlaysContent?: boolean; boundingRect?: DOMRect; addEventListener?: (event: string, handler: () => void) => void; removeEventListener?: (event: string, handler: () => void) => void } }).virtualKeyboard;
   if (!vk) return undefined;
 
-  // 设置为覆盖模式，防止页面被挤压
+  // 不强制开启 overlaysContent=true：Android adjustResize 与 interactive-widget=resizes-content
+  // 已原生调整可视视口；叠加 overlaysContent=true 会导致 WebView 视口与虚拟键盘高度冲突甚至双重扣减。
   try {
-    vk.overlaysContent = true;
+    if (vk.overlaysContent) {
+      vk.overlaysContent = false;
+    }
   } catch (e) {
-    console.warn('[IME] Failed to set virtualKeyboard.overlaysContent:', e);
+    console.warn('[IME] Failed to reset virtualKeyboard.overlaysContent:', e);
   }
 
   // 监听几何变化
